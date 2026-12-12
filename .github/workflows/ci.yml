@@ -50,6 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           npm install --global @openai/codex
+          codex --version
           CODEX_NATIVE_TEST_BIN="$(command -v codex)" python -m pytest -q tests/test_idle_native.py
   frontend:
     runs-on: ubuntu-latest

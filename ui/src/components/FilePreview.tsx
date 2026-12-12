@@ -39,17 +39,18 @@ function MediaPreview({ file, close }: PreviewProps) {
   const [dragging, setDragging] = useState(false);
   const [failed, setFailed] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
+  const fitSize = useRef<HTMLDivElement>(null);
   const zoomCenter = useRef<{ x: number; y: number } | null>(null);
   const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const dragged = useRef(false);
   const mediaStyle = {
     "--media-width": `${size?.width ?? 288}px`,
+    "--media-height": `${size?.height ?? 144}px`,
     "--media-ratio": size ? size.width / size.height : 2,
   } as CSSProperties;
 
   useLayoutEffect(() => {
-    const element = stage.current;
+    const element = fitSize.current;
     if (!image || !size || !element) return;
     const measure = () => {
       const bounds = element.getBoundingClientRect();
@@ -123,9 +124,10 @@ function MediaPreview({ file, close }: PreviewProps) {
     <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
     <a href={contentUrl} download={file.name} className="icon-button" aria-label="Download" title="Download"><Download className="size-3.5" /></a>
   </>}>
-    <div className="file-preview-media-viewport">
-      <div ref={viewport} className="file-preview-media-scroll" style={mediaStyle} role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
-        <div ref={stage} className="file-preview-media-stage">
+    <div className="file-preview-media-viewport" style={mediaStyle} data-actual-size={actualSize || undefined}>
+      {image && <div ref={fitSize} className="file-preview-media-fit-size" aria-hidden="true" />}
+      <div ref={viewport} className="file-preview-media-scroll" role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
+        <div className="file-preview-media-stage">
           {failed ? <p role="alert" className="m-auto p-4 text-sm text-removed-ink">Could not load this {image ? "image" : "video"}.</p>
             : image ? <button
                 type="button"

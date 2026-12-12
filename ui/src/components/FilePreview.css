@@ -15,19 +15,39 @@
 }
 
 .file-preview-media-viewport {
+  --media-width-limit: calc(100vw - 2 * var(--media-margin) - 2px);
+  --media-height-limit: max(1px, calc(100dvh - 2 * var(--media-margin) - var(--media-header-height) - 2px));
+  --media-fit-width: min(var(--media-width), var(--media-width-limit), calc(var(--media-height-limit) * var(--media-ratio)));
+  --media-fit-height: calc(var(--media-fit-width) / var(--media-ratio));
   position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
+.file-preview-media-viewport[data-actual-size] {
+  /* Allow room for classic scrollbars when only one axis overflows. */
+  width: min(calc(var(--media-width) + 10px), var(--media-width-limit));
+  min-width: 100%;
+  height: min(calc(var(--media-height) + 10px), var(--media-height-limit));
+}
+
+.file-preview-media-fit-size {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: var(--media-fit-width);
+  height: var(--media-fit-height);
+  visibility: hidden;
+}
+
 .file-preview-media-scroll {
-  --media-width-limit: calc(100vw - 2 * var(--media-margin) - 2px);
-  --media-height-limit: max(1px, calc(100dvh - 2 * var(--media-margin) - var(--media-header-height) - 2px));
-  --media-fit-width: min(var(--media-width), var(--media-width-limit), calc(var(--media-height-limit) * var(--media-ratio)));
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.file-preview-media-viewport[data-actual-size] > .file-preview-media-scroll {
+  flex: 1;
 }
 
 .file-preview-media-scroll:focus-visible {
@@ -40,8 +60,13 @@
   flex-direction: column;
   width: var(--media-fit-width);
   min-width: 100%;
-  height: calc(var(--media-fit-width) / var(--media-ratio));
+  height: var(--media-fit-height);
   background: var(--code);
+}
+
+.file-preview-media-viewport[data-actual-size] .file-preview-media-stage {
+  width: 100%;
+  height: 100%;
 }
 
 .file-preview-media-stage > :is(.file-preview-image, video) {

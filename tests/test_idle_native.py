@@ -90,6 +90,8 @@ wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
 [mcp_servers.sentinel]
+# Exercise a real process on both turns, including when Codex has cached the catalog.
+required = true
 command = {json.dumps(sys.executable)}
 args = {json.dumps([str(sentinel), str(sentinel_log)])}
 '''
