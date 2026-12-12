@@ -84,6 +84,44 @@ test("sources show prepared screenshots, generated images, and real links with p
   expect(screen.queryByRole("complementary", { name: "Session tabs" })).toBeNull();
 });
 
+test("Sources filters and groups files in Hive while preserving scoped previews and external links", async () => {
+  items.push({ id: "answer", type: "agentMessage", text: "[Guide](https://example.com/guide) and [Spec](/repo/spec.pdf#p=1)." });
+  childItems = [{
+    id: "child-recording",
+    type: "agentMessage",
+    text: "[Recording](/repo/demo.MP4#t=2) and [Remote image](https://example.com/image.png?size=large).",
+  }];
+  await open();
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Session resources" })).getByRole("button", { name: "Sources" }));
+  const panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  expect(panel.getByRole("button", { name: "List" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(panel.getByRole("button", { name: "Hive" }));
+  expect(panel.getByRole("button", { name: "Preview parser.png" }).querySelector("img")?.getAttribute("src")).toBe("/screen.png");
+  expect((await panel.findByRole("button", { name: "demo.MP4" })).getAttribute("aria-haspopup")).toBe("dialog");
+  const remote = panel.getByRole("link", { name: "image.png" });
+  expect(remote.getAttribute("href")).toBe("https://example.com/image.png?size=large");
+  expect(remote.querySelector("img,video")).toBeNull();
+  expect(panel.queryByText("Attached to the conversation")).toBeNull();
+
+  fireEvent.click(panel.getByRole("combobox", { name: "Group by" }));
+  fireEvent.click(within(panel.getByRole("listbox", { name: "Group by" })).getByRole("option", { name: "Type" }));
+  expect(panel.getByRole("heading", { name: "Media" })).toBeTruthy();
+  expect(panel.getByRole("heading", { name: "Documents" })).toBeTruthy();
+  expect(panel.getByRole("heading", { name: "Links" })).toBeTruthy();
+
+  fireEvent.click(panel.getByRole("combobox", { name: "Source type" }));
+  fireEvent.click(within(panel.getByRole("listbox", { name: "Source type" })).getByRole("option", { name: "Media" }));
+  expect(panel.queryByRole("button", { name: "spec.pdf" })).toBeNull();
+  expect(panel.queryByRole("link", { name: "Guide" })).toBeNull();
+  expect(panel.getByRole("button", { name: "demo.MP4" })).toBeTruthy();
+
+  fireEvent.click(panel.getByRole("combobox", { name: "Group by" }));
+  fireEvent.click(within(panel.getByRole("listbox", { name: "Group by" })).getByRole("option", { name: "Agent" }));
+  expect(panel.getByRole("heading", { name: root.title })).toBeTruthy();
+  const childGroup = panel.getByRole("heading", { name: child.title }).closest("section")!;
+  expect(within(childGroup).getByRole("button", { name: "demo.MP4" })).toBeTruthy();
+});
+
 test("changes open in a tab without covering the parent and tabs support keyboard navigation", async () => {
   items.push({ id: "run", type: "turn", turn_id: "t", diff: "--- a/parser.ts\n+++ b/parser.ts\n@@ -1 +1 @@\n-old\n+fixed\n" });
   await open();
@@ -127,7 +165,7 @@ test("child resource tabs keep their own diff live after closing the chat tab", 
 });
 
 test("earlier Sources paginate history even while older loaded steps are folded", async () => {
-  items = Array.from({ length: 120 }, (_, i) => ({ id: `step-${i}`, type: "agentMessage", text: `Review step ${i}` }));
+  items = Array.from({ length: 120 }, (_, i) => ({ id: `step-${i}`, type: "commandExecution", command: "git status", status: "completed" }));
   const original = fetcher.getMockImplementation() as (url: string) => Promise<Response>;
   fetcher.mockImplementation(async (url: string) => {
     if (url.includes("/history?")) return new Response(JSON.stringify({ items: [{ id: "earlier-file", type: "userMessage", content: [], attachments: [screenshot] }], next_cursor: null, source: "codex" }), { status: 200 });

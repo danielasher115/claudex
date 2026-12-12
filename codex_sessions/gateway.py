@@ -161,7 +161,7 @@ class Gateway:
                         live[session_id] = {"id": session_id, "status": {"type": "unavailable"}}
                         logging.getLogger(__name__).warning("Loaded thread metadata unavailable for %s: %s", session_id, exc)
                         continue
-                    live[session_id] = result["thread"]
+                    live[session_id] = self.known_threads[session_id] = result["thread"]
                     state = self.activity.states.get(session_id, {})
                     if result["thread"].get("status", {}).get("type") == "active" and time.time() - state.get("live_at", 0) > 3 and time.monotonic() - self.activity_polls.get(session_id, 0) > 4:
                         self.activity_polls[session_id] = time.monotonic()

@@ -412,3 +412,18 @@ def test_private_snapshot_creation_without_posix_nofollow_flag(tmp_path, monkeyp
     import pytest
     with pytest.raises(ValueError, match="integrity check"):
         claude_hook.private_write(directory, "snapshot.json", b"different snapshot")
+
+
+def test_hook_inherits_effective_caller_model_and_respects_explicit_choice(tmp_path):
+    event, home, _ = caller(tmp_path)
+    (home / '.claude/settings.json').write_text(json.dumps({'model': 'sonnet'}))
+    event['model'] = 'claude-opus-5-5'
+    first = updated(event, tmp_path, home)
+    assert first['context']['settings']['model'] == 'claude-opus-5-5'
+    assert claude_hook.handle_event({**event, 'tool_input': first}, tmp_path / 'data', home=home) == {}
+
+    switched = updated({**event, 'model': 'claude-sonnet-5-5'}, tmp_path, home)
+    assert switched['context']['settings']['model'] == 'claude-sonnet-5-5'
+
+    event['tool_input']['model'] = 'gpt-6.2-sol'
+    assert updated(event, tmp_path, home)['model'] == 'gpt-6.2-sol'

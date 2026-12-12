@@ -46,7 +46,7 @@ test("viewed images are visible inline and expand inside the app", async () => {
   expect(screen.getByRole("img", { name: "screenshot.png" }).getAttribute("src")).toBe("/api/artifacts/image/content");
   fireEvent.click(screen.getByRole("button", { name: "Preview screenshot.png" }));
   expect(await screen.findByRole("dialog", { name: "Preview of screenshot.png" })).toBeTruthy();
-  expect(document.querySelector('a[target="_blank"]')).toBeNull();
+  expect(screen.getByRole("link", { name: "Open image in new tab" }).getAttribute("target")).toBe("_blank");
 });
 
 test("thinking expands into Markdown with its native summary heading", async () => {

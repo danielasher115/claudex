@@ -173,7 +173,8 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
             if path.endswith("/view"):
                 history = await service.page(session_id, compact=True)
                 session = await service.session(session_id)
-                usage = await asyncio.to_thread(context_usage.get, session_id)
+                rollout_path = service.known_threads.get(session_id, {}).get("path")
+                usage = await asyncio.to_thread(context_usage.get, session_id, rollout_path)
                 return JSONResponse({"session": session, "history": history, "children": service.display_children(session_id),
                                      "context_usage": usage})
             return JSONResponse(await service.session(session_id))
@@ -212,7 +213,7 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
     async def artifact_content(request):
         try:
             artifact = service.protocol.artifacts.get(request.path_params["artifact_id"], internal=True)
-            return FileResponse(artifact["path"], media_type=artifact["mime"], filename=artifact["name"], content_disposition_type="inline" if artifact["kind"] == "image" else "attachment", headers={"X-Content-Type-Options": "nosniff"})
+            return FileResponse(artifact["path"], media_type=artifact["mime"], filename=artifact["name"], content_disposition_type="inline" if artifact["kind"] in ("image", "video") else "attachment", headers={"X-Content-Type-Options": "nosniff"})
         except ValueError:
             return JSONResponse({"error": "Attachment not found"}, 404)
 

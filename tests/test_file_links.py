@@ -348,3 +348,25 @@ def test_markdown_image_sources_can_be_previewed_without_authorizing_code_exampl
         assert response.status_code == 200, response.text
         assert response.json()["kind"] == "image"
         assert preview(client, "private.png").status_code == 403
+
+
+def test_recorded_video_opens_inline_and_supports_range_requests(tmp_path):
+    video = tmp_path / "demo.mp4"
+    content = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp42"
+    video.write_bytes(content)
+    spoof = tmp_path / "invalid.mp4"
+    spoof.write_text("<html>not a recording</html>")
+    app = setup(tmp_path, f"[Recording]({video}) [Invalid]({spoof})")
+    with TestClient(app, base_url="http://localhost:8767") as client:
+        result = preview(client, str(video))
+        assert result.status_code == 200
+        artifact = result.json()
+        assert artifact["kind"] == "video"
+        clip = client.get(artifact["content_url"], headers={"Range": "bytes=0-7"})
+        assert clip.status_code == 206
+        assert clip.headers["content-type"] == "video/mp4"
+        assert clip.headers["content-disposition"].startswith("inline;")
+        assert clip.content == content[:8]
+        assert preview(client, str(spoof)).status_code == 400
+        with pytest.raises(ValueError, match="cannot be sent as model inputs"):
+            app.state.service.protocol.artifacts.inputs([artifact["id"]])

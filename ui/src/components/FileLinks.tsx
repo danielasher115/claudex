@@ -34,7 +34,7 @@ function sourcePath(href: string): string {
   return value.replace(/:(?:L)?\d+(?::\d+)?$/, "");
 }
 
-function filename(href: string): string {
+export function fileLinkName(href: string): string {
   const path = sourcePath(href).replaceAll("\\", "/");
   const value = path.split("/").pop()?.replace(/:(?:L)?\d+(?::\d+)?$/, "") || "file";
   try { return decodeURIComponent(value); } catch { return value; }
@@ -59,5 +59,5 @@ export function FileLink({ href, title, children }: { href: string; title?: stri
     } catch (failure) { if (!controller.signal.aborted) setError((failure as Error).message); }
   };
   if (!reference || !isLocalFileLink(href)) return <a href={href} title={title} target="_blank" rel="noreferrer">{children}</a>;
-  return <><button type="button" aria-haspopup="dialog" className="inline cursor-pointer rounded-sm text-left font-medium underline underline-offset-2" title={title || `Preview ${filename(href)}`} onClick={() => void preview()}>{children}</button>{open && createPortal(file ? <Suspense fallback={<Dialog title={`Preview of ${filename(href)}`} subtitle={href} close={close}><div className="p-6"><Loading label="Opening preview" /></div></Dialog>}><FilePreview file={file} close={close} /></Suspense> : <Dialog title={`Preview of ${filename(href)}`} subtitle={href} close={close} className="file-preview"><div className="p-6">{error ? <p role="alert" className="text-sm text-removed-ink">{error}</p> : <Loading label="Opening preview" />}</div></Dialog>, document.body)}</>;
+  return <><button type="button" aria-haspopup="dialog" className="inline cursor-pointer rounded-sm text-left font-medium underline underline-offset-2" title={title || `Preview ${fileLinkName(href)}`} onClick={() => void preview()}>{children}</button>{open && createPortal(file ? <Suspense fallback={<Dialog title={`Preview of ${fileLinkName(href)}`} subtitle={href} close={close}><div className="p-6"><Loading label="Opening preview" /></div></Dialog>}><FilePreview file={file} close={close} /></Suspense> : <Dialog title={`Preview of ${fileLinkName(href)}`} subtitle={href} close={close} className="file-preview"><div className="p-6">{error ? <p role="alert" className="text-sm text-removed-ink">{error}</p> : <Loading label="Opening preview" />}</div></Dialog>, document.body)}</>;
 }

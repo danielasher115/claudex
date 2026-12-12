@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 MAX_FILE = 25 * 1024 * 1024
 MAX_CONTEXT = 240_000
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm"}
 # PDFium permits only one thread to use its native API at a time.
 _PDF_LOCK = Lock()
 
@@ -72,6 +73,14 @@ class Artifacts:
                     image.verify()
                 images = [str(path)]
                 kind = "image"
+            elif suffix in VIDEO_TYPES:
+                if kind != "reference":
+                    raise ValueError("Videos are available as linked previews. Attach a transcript or still images for the agent.")
+                valid = (len(data) >= 16 and data[4:8] == b"ftyp" if suffix == ".mp4"
+                         else data.startswith(b"\x1a\x45\xdf\xa3") and b"webm" in data[:64])
+                if not valid:
+                    raise ValueError("The linked file is not a supported MP4 or WebM video")
+                kind = "video"
             elif suffix == ".pdf":
                 try:
                     with _PDF_LOCK, pdfium.PdfDocument(data) as document:
@@ -123,7 +132,7 @@ class Artifacts:
             raise ValueError(f"Could not prepare {name}: {exc}") from exc
         if len(text) + len(summary) > MAX_CONTEXT:
             raise ValueError("This document exceeds the inline context limit. Split it into smaller documents or attach an explicit summary; no text was truncated.")
-        metadata = {"id": artifact_id, "name": name, "sha256": digest, "size": len(data), "mime": mimetypes.guess_type(name)[0] or "application/octet-stream", "kind": kind,
+        metadata = {"id": artifact_id, "name": name, "sha256": digest, "size": len(data), "mime": VIDEO_TYPES[suffix] if kind == "video" else mimetypes.guess_type(name)[0] or "application/octet-stream", "kind": kind,
                     "summary": summary, "status": "prepared", "characters": len(text), "pages": pages, "image_count": len(images), "path": str(path), "text": text,
                     "image_paths": images, "content_url": f"/api/artifacts/{artifact_id}/content"}
         temporary = destination / (str(uuid.uuid4()) + ".tmp")
@@ -173,6 +182,8 @@ class Artifacts:
         inputs, total, image_count = [], 0, 0
         for artifact_id in dict.fromkeys(artifact_ids):
             artifact = self.get(artifact_id, internal=True)
+            if artifact["kind"] == "video":
+                raise ValueError("Videos cannot be sent as model inputs. Attach a transcript or still images.")
             text = (f"Provided transcript summary:\n{artifact['summary']}\n\n" if artifact['summary'] else "") + artifact["text"]
             total += len(text)
             image_count += len(artifact["image_paths"])

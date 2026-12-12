@@ -10,12 +10,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-test("clicking an image opens an in-app preview with download and close controls", async () => {
+test("clicking an image opens a preview with download, browser tab, and close controls", async () => {
   render(<AttachmentList files={[image]} />);
   fireEvent.click(screen.getByRole("button", { name: "Preview image.png" }));
   expect(await screen.findByRole("dialog", { name: "Preview of image.png" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "Download" }).getAttribute("download")).toBe("image.png");
-  expect(document.querySelector('a[target="_blank"]')).toBeNull();
+  expect(screen.getByRole("link", { name: "Open image in new tab" }).getAttribute("target")).toBe("_blank");
   fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });

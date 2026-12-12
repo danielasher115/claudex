@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 
-from .artifacts import MAX_FILE
+from .artifacts import MAX_FILE, VIDEO_TYPES
 from .lifecycle import identity, runtime
 from .rpc import RpcError
 from .platform import local_path as host_path
@@ -243,4 +243,5 @@ class FileLinks:
             raise FileLinkError("The linked file could not be read") from exc
         if len(data) > MAX_FILE:
             raise FileLinkError("Files must be no larger than 25 MB")
-        return self.service.protocol.artifacts.put({"name": path.name, "data": base64.b64encode(data).decode(), "kind": "document"})
+        kind = "reference" if path.suffix.lower() in VIDEO_TYPES else "document"
+        return self.service.protocol.artifacts.put({"name": path.name, "data": base64.b64encode(data).decode(), "kind": kind})

@@ -270,6 +270,9 @@ def handle_event(event, data_dir, *, home=None):
         failures = [warning for warning in captured.get('warnings', []) if warning.startswith(('Could not read', 'Could not inspect'))]
         if failures:
             raise ValueError('; '.join(failures))
+        model = event.get('model')
+        if isinstance(model, str) and re.fullmatch(r'[a-zA-Z0-9_.:\[\]-]{1,160}', model):
+            captured.setdefault('settings', {})['model'] = model
         context = merge(captured, arguments.get('context', {}))
         context.pop('export_id', None)
         if arguments.get('session_summary'):

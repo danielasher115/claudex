@@ -1,0 +1,56 @@
+.modal.file-preview.file-preview-media[open] {
+  --media-margin: 16px;
+  --media-header-height: 52px;
+  width: max-content;
+  min-width: min(18rem, calc(100vw - 2 * var(--media-margin)));
+  max-width: calc(100vw - 2 * var(--media-margin));
+  max-height: calc(100dvh - 2 * var(--media-margin));
+}
+
+.file-preview-media > :first-child {
+  contain: inline-size;
+  height: var(--media-header-height);
+  padding: 0 12px;
+  gap: 4px;
+}
+
+.file-preview-zoom {
+  display: flex;
+  flex-shrink: 0;
+  margin-inline-end: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.file-preview-media-scroll {
+  --media-width-limit: calc(100vw - 2 * var(--media-margin) - 2px);
+  --media-height-limit: max(1px, calc(100dvh - 2 * var(--media-margin) - var(--media-header-height) - 2px));
+  --media-fit-width: min(var(--media-width), var(--media-width-limit), calc(var(--media-height-limit) * var(--media-ratio)));
+  min-height: 0;
+  overflow: auto;
+}
+
+.file-preview-media-scroll:focus-visible {
+  outline: 2px solid var(--faint);
+  outline-offset: -2px;
+}
+
+.file-preview-media-stage {
+  display: flex;
+  flex-direction: column;
+  width: var(--media-fit-width);
+  min-width: 100%;
+  height: calc(var(--media-fit-width) / var(--media-ratio));
+  background: var(--code);
+}
+
+.file-preview-media-stage > :is(img, video) {
+  flex: none;
+  width: calc(var(--media-fit-width) * var(--media-zoom));
+  max-width: none;
+  margin: auto;
+}
+
+@media (max-width: 600px) {
+  .modal.file-preview.file-preview-media[open] { --media-margin: 8px; }
+}

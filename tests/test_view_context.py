@@ -59,6 +59,44 @@ def test_view_never_loads_full_recorded_details_or_history_for_usage(tmp_path):
     asyncio.run(check())
 
 
+def test_active_view_reads_latest_context_from_native_rollout_without_state_row(tmp_path):
+    async def check():
+        app = create_app(tmp_path, tmp_path / 'socket', tmp_path / 'data')
+        service = app.state.service
+        service.rpc = Runtime()
+        service.rpc.sessions['a'] = 'active'
+        (tmp_path / 'sessions').mkdir()
+        rollout = tmp_path / 'sessions' / 'active.jsonl'
+        call = service.rpc.call
+
+        async def native_call(method, params=None):
+            result = await call(method, params)
+            if method == 'thread/read' and params['threadId'] == 'a':
+                result['thread']['path'] = str(rollout)
+            return result
+
+        def record(count):
+            with rollout.open('a') as stream:
+                stream.write(json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+                    'total_token_usage': {'total_tokens': 9000000}, 'last_token_usage': {'total_tokens': count},
+                    'model_context_window': 1000}}}) + '\n')
+
+        service.rpc.call = native_call
+        record(500)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost:8766') as client:
+            result = await client.get('/api/sessions/a/view')
+            assert result.status_code == 200
+            view = result.json()
+            assert view['session']['status'] == 'active'
+            assert 'path' not in view['session']
+            assert view['context_usage'] == {'last': {'total_tokens': 500}, 'model_context_window': 1000}
+            record(250)
+            result = await client.get('/api/sessions/a/view')
+            assert result.json()['context_usage']['last']['total_tokens'] == 250
+        service.db.close()
+    asyncio.run(check())
+
+
 def test_context_usage_reads_only_a_bounded_tail_and_caches_file_signature(tmp_path, monkeypatch):
     from pathlib import Path
     from codex_sessions.context_usage import ContextUsage, TAIL_LIMIT

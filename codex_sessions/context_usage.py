@@ -25,15 +25,25 @@ class ContextUsage:
         self.live = live
         self.cache = OrderedDict()
 
-    def get(self, session_id):
+    def get(self, session_id, rollout_path=None):
         live = self.live.get(session_id)
         if isinstance(live, dict):
             usage = snapshot(live.get('last'), live.get('modelContextWindow'))
             if usage:
                 return usage
+        if rollout_path:
+            usage = self._recorded(rollout_path)
+            if usage:
+                return usage
         row = next((row for row in self.history.sessions() if row['id'] == session_id), {})
+        indexed_path = row.get('rollout_path')
+        if indexed_path and indexed_path != rollout_path:
+            return self._recorded(indexed_path)
+        return None
+
+    def _recorded(self, rollout_path):
         try:
-            path = Path(row.get('rollout_path') or '').resolve()
+            path = Path(rollout_path).resolve()
             if not any(path.is_relative_to((self.history.home / name).resolve()) for name in ('sessions', 'archived_sessions')):
                 return None
             stat = path.stat()
