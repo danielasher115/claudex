@@ -23,26 +23,36 @@ class Models:
                     break
             if not rows:
                 raise ValueError("The Codex runtime returned no available models")
-            workhorses = [m for m in rows if re.fullmatch(r"gpt-\d+(?:\.\d+)*-(?:sol|codex)", m.get("model", ""))]
-            def version(model):
-                match = re.match(r"gpt-([\d.]+)-", model.get("model", ""))
-                return tuple(int(v) for v in match.group(1).split(".")) if match else (0,)
-            default = max(workhorses, key=version) if workhorses else next((m for m in rows if m.get("isDefault")), rows[0])
+            def model_id(row):
+                return row.get("model") or row["id"]
+
+            def newest(*families):
+                matches = []
+                for row in rows:
+                    match = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)", model_id(row))
+                    if match and match[2] in families:
+                        matches.append((tuple(map(int, match[1].split("."))), row))
+                return max(matches, key=lambda candidate: candidate[0])[1] if matches else None
+
+            default = newest("sol", "codex") or next((m for m in rows if m.get("isDefault")), rows[0])
             models = []
             for row in rows:
-                model = row.get("model") or row["id"]
+                model = model_id(row)
                 efforts = [e["reasoningEffort"] for e in row.get("supportedReasoningEfforts", [])]
                 tier = "frontier" if "astra" in model else "fast" if "luna" in model else "balanced"
                 comparison = {"frontier": "Fable / Opus-style demanding work at max", "fast": "Haiku-style fast delegated work", "balanced": "Sonnet-style everyday coding"}[tier]
                 if model.endswith("-sol"):
                     comparison = "Opus / Sonnet-style coding at max"
-                models.append({"id": model, "name": row.get("displayName", model), "description": row.get("description", ""), "is_default": model == default.get("model", default.get("id")),
+                models.append({"id": model, "name": row.get("displayName", model), "description": row.get("description", ""), "is_default": model == model_id(default),
                                "efforts": efforts, "default_effort": "high" if "high" in efforts else row.get("defaultReasoningEffort", "medium"), "runtime_default_effort": row.get("defaultReasoningEffort"),
                                "modalities": row.get("inputModalities", ["text"]), "tier": tier, "claude_comparison": comparison, "legacy": "Older" in row.get("description", "") or "Previous" in row.get("description", "")})
-            ids = {m["id"] for m in models}
-            balanced = default.get("model") or default["id"]
-            aliases = {"sonnet": balanced, "opus": "gpt-6-astra", "fable": "gpt-6-astra", "haiku": "gpt-6-luna"}
-            aliases = {key: value for key, value in aliases.items() if value in ids}
+            balanced = model_id(default)
+            frontier, fast = newest("astra"), newest("luna")
+            aliases = {"sonnet": balanced}
+            if frontier:
+                aliases.update(opus=model_id(frontier), fable=model_id(frontier))
+            if fast:
+                aliases["haiku"] = model_id(fast)
             self.cached = {"default_model": balanced, "default_effort": next(m["default_effort"] for m in models if m["id"] == balanced), "models": models, "claude_aliases": aliases,
                            "comparison_note": "Claude comparisons describe similar task roles, not measured capability equivalence. These launches always use Codex/OpenAI models.",
                            "sources": ["https://developers.openai.com/api/docs/models", "https://developers.openai.com/api/docs/guides/model-selection", "https://platform.claude.com/docs/en/models/overview"]}

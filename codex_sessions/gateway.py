@@ -499,7 +499,12 @@ class Gateway:
             if not session["can_send"] or session["status"] == "active":
                 return
             resume = await self.thread_lifecycle.resume_parameters(message["session_id"], session["cwd"])
-            await self.rpc.call("thread/resume", resume)
+            try:
+                await self.rpc.call("thread/resume", resume)
+            except RpcError as exc:
+                if str(exc) == f"thread {message['session_id']} is closing; retry thread/resume after the thread is closed":
+                    return
+                raise
             self.thread_lifecycle.acquired(message["session_id"])
             saved = self.db.execute("SELECT input_json FROM message_inputs WHERE message_id=?", (message["id"],)).fetchone()
             self.db.execute("UPDATE agents SET stopped=0 WHERE session_id=?", (message["session_id"],)); self.db.commit()

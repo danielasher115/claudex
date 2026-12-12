@@ -194,6 +194,10 @@ This service starts the launchers at login or boot; it does not supervise alread
 
 ### Connection checks
 
+**Claude reports it cannot connect to the Claudex gateway.** Run `codex-session status` in the same environment as the MCP
+registration. If the gateway is stopped, run `codex-session start`. The bridge briefly retries a refused connection and
+rediscovers the port during a restart. A request with a missing acknowledgement still needs inspection before retrying.
+
 **The dashboard shows saved conversations but Codex is disconnected.** Check that the app-server is running and that the selected
 socket or `--codex-url` matches it. `--home` should refer to the intended Codex configuration and history.
 

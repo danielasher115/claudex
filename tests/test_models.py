@@ -33,3 +33,24 @@ def test_claude_role_comparisons_are_qualified_by_max_without_changing_defaults(
             assert models[model_id]["default_effort"] == "high"
         assert catalog["default_effort"] == "high"
     asyncio.run(check())
+
+
+def test_aliases_follow_newest_available_runtime_models(tmp_path):
+    async def check():
+        instance = service(tmp_path)
+        original = instance.rpc.call
+        async def call(method, params=None):
+            result = await original(method, params)
+            if method == "model/list":
+                base = result["data"]
+                def model(name):
+                    return {**base[0], "id": name, "model": name, "displayName": name}
+                result["data"] = [model("gpt-6.2-astra"), model("gpt-6.3-astra"), model("gpt-6.2-sol"), model("gpt-6.1-luna"), *base]
+            return result
+        instance.rpc.call = call
+        assert await instance.models.resolve("opus") == "gpt-6.3-astra"
+        assert await instance.models.resolve("fable") == "gpt-6.3-astra"
+        assert await instance.models.resolve("haiku") == "gpt-6.1-luna"
+        assert await instance.models.resolve("sonnet") == "gpt-6.2-sol"
+        assert await instance.models.resolve("gpt-6-astra") == "gpt-6-astra"
+    asyncio.run(check())

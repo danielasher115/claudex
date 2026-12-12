@@ -235,3 +235,32 @@ def test_initial_discovery_runs_even_when_the_host_has_just_booted(tmp_path, mon
         await instance.sessions(fresh=True)
         assert calls.count('thread/list') == 1
     asyncio.run(check())
+
+
+def test_queued_follow_up_survives_native_thread_closing(tmp_path):
+    from codex_sessions.rpc import RpcError
+
+    async def check():
+        instance = service(tmp_path)
+        queued = await instance.send("a", message())
+        original = instance.rpc.call
+        resumes = 0
+
+        async def call(method, params=None):
+            nonlocal resumes
+            if method == "thread/resume":
+                resumes += 1
+                if resumes == 1:
+                    raise RpcError("thread a is closing; retry thread/resume after the thread is closed", -32600)
+            return await original(method, params)
+
+        instance.rpc.call = call
+        await run_worker(instance)
+        assert instance.db.execute("SELECT status FROM messages WHERE id=?", (queued["id"],)).fetchone()[0] == "queued"
+        assert not instance.rpc.starts
+        await run_worker(instance)
+        assert resumes == 2
+        assert instance.db.execute("SELECT status FROM messages WHERE id=?", (queued["id"],)).fetchone()[0] == "delivered"
+        assert [method for method, _ in instance.rpc.starts] == ["turn/start"]
+
+    asyncio.run(check())

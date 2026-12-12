@@ -1,4 +1,5 @@
 import base64
+import time
 from pathlib import Path
 
 import httpx
@@ -30,11 +31,23 @@ def file_payload(path, body=None):
 
 
 def call(method, params, port, data_dir):
-    port, _ = endpoint(port, data_dir)
-    token = (Path(data_dir) / "mcp.token").read_text(encoding="utf-8").strip()
-    with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"x-codex-token": token}, timeout=75, trust_env=False) as client:
+    try:
+        token = (Path(data_dir) / "mcp.token").read_text(encoding="utf-8").strip()
+    except FileNotFoundError as exc:
+        raise ValueError("Claudex has not initialized this data directory. Check codex-session status and start it if stopped.") from exc
+    with httpx.Client(headers={"x-codex-token": token}, timeout=httpx.Timeout(75, connect=1), trust_env=False) as client:
         def request(operation, body):
-            response = client.post("/api/protocol", json={"protocol_version": "1", "method": operation, "params": body})
+            payload = {"protocol_version": "1", "method": operation, "params": body}
+            for retry_delay in (0.25, 0.75, 2.0, None):
+                backend_port, _ = endpoint(port, data_dir)
+                try:
+                    response = client.post(f"http://127.0.0.1:{backend_port}/api/protocol", json=payload)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                    # A connect failure occurs before the gateway receives the request.
+                    if retry_delay is None:
+                        raise ValueError("Cannot connect to the Claudex gateway. Check codex-session status and start it if stopped.") from exc
+                    time.sleep(retry_delay)
             data = response.json()
             if not response.is_success:
                 raise ValueError(data.get("error", f"Request failed ({response.status_code})"))
