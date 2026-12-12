@@ -241,6 +241,188 @@ test("an in-flight older page is discarded when the transcript source changes", 
 });
 
 
+function mockTranscriptLayout(rows: Record<string, number>, height: number | ((element: HTMLElement) => number)) {
+  const scrollClass = "session-scroll";
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains(scrollClass) && !this.closest("[hidden]") ? 400 : 0;
+  });
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains(scrollClass) ? (typeof height === "number" ? height : height(this)) : 0;
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const scroller = this.closest<HTMLElement>(`.${scrollClass}`);
+    const position = rows[this.dataset.itemId ?? ""];
+    const top = scroller && position !== undefined ? position - scroller.scrollTop : 0;
+    return { top, bottom: position !== undefined ? top + 100 : this.clientHeight } as DOMRect;
+  });
+}
+
+test("a remounted agent restores its earlier transcript line through consecutive pages", async () => {
+  const firstPrompt = { id: "old", type: "userMessage", text: "Earlier prompt" };
+  const latest = { id: "current", type: "agentMessage", text: "Current answer" };
+  const middle = { id: "middle", type: "agentMessage", text: "Middle answer" };
+  const rows = { old: 300, middle: 620, current: 1000 };
+  mockTranscriptLayout(rows, 1500);
+  items = [firstPrompt, middle, latest];
+  const first = render(<SessionView {...props} />);
+  await screen.findByText("Earlier prompt");
+  const original = first.container.querySelector<HTMLElement>(".session-scroll")!;
+  original.scrollTop = 280;
+  fireEvent.scroll(original);
+  first.unmount();
+
+  items = [{ id: "other", type: "agentMessage", text: "Other agent answer" }];
+  const other = render(<SessionView {...props} id="another-agent" embedded />);
+  await screen.findByText("Other agent answer");
+  expect(other.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBeGreaterThan(1000);
+  other.unmount();
+
+  items = [latest];
+  cursor = "recent-page";
+  rows.old = 460;
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("cursor=recent-page")) return Promise.resolve(response({ items: [middle], next_cursor: "old-page", source, warning: null }));
+    if (url.includes("cursor=old-page")) return Promise.resolve(response({ items: [firstPrompt], next_cursor: "unused-page", source, warning: null }));
+    return fetchView(url, init);
+  });
+  const second = render(<SessionView {...props} />);
+  await screen.findByText("Earlier prompt");
+  expect(second.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBe(440);
+  expect(request.mock.calls.filter(([url]) => url.includes("/history?")).map(([url]) => url)).toEqual([
+    "/api/sessions/a/history?cursor=recent-page", "/api/sessions/a/history?cursor=old-page",
+  ]);
+
+  const restored = second.container.querySelector<HTMLElement>(".session-scroll")!;
+  restored.scrollTop = 1100;
+  fireEvent.scroll(restored);
+  second.unmount();
+  const third = render(<SessionView {...props} />);
+  await screen.findByText("Current answer");
+  expect(third.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBe(1100);
+  expect(request.mock.calls.filter(([url]) => url.includes("/history?"))).toHaveLength(2);
+});
+
+test("a hidden pane does not replace its saved position before it becomes visible", async () => {
+  items = [{ id: "prompt", type: "userMessage", text: "Saved prompt" }];
+  mockTranscriptLayout({ prompt: 350 }, 1500);
+  const previous = render(<SessionView {...props} />);
+  await screen.findByText("Saved prompt");
+  const original = previous.container.querySelector<HTMLElement>(".session-scroll")!;
+  original.scrollTop = 330;
+  fireEvent.scroll(original);
+  fireEvent(window, new Event("pagehide"));
+  previous.unmount();
+
+  const hidden = render(<div hidden><SessionView {...props} /></div>);
+  await screen.findByText("Saved prompt");
+  fireEvent.scroll(hidden.container.querySelector(".session-scroll")!);
+  hidden.unmount();
+
+  let resized!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const reopened = render(<div hidden><SessionView {...props} /></div>);
+  await screen.findByText("Saved prompt");
+  const scroller = reopened.container.querySelector<HTMLElement>(".session-scroll")!;
+  expect(scroller.scrollTop).toBe(0);
+  reopened.rerender(<div><SessionView {...props} /></div>);
+  act(() => resized());
+  expect(scroller.scrollTop).toBe(330);
+});
+
+test("transcript reflow keeps the reading anchor when the side pane changes width", async () => {
+  items = [{ id: "prompt", type: "userMessage", text: "Saved prompt" }];
+  const rows = { prompt: 350 };
+  mockTranscriptLayout(rows, 1500);
+  let width = 600;
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("conversation-column") ? width : 0;
+  });
+  const view = render(<SessionView {...props} />);
+  await screen.findByText("Saved prompt");
+  const scroller = view.container.querySelector<HTMLElement>(".session-scroll")!;
+  scroller.scrollTop = 330;
+  fireEvent.scroll(scroller);
+
+  rows.prompt = 460;
+  width = 900;
+  scroller.scrollTop = 400;
+  fireEvent.scroll(scroller);
+  expect(scroller.scrollTop).toBe(440);
+});
+
+test("a replacement pane restores the position flushed by the pane it replaces", async () => {
+  items = [{ id: "prompt", type: "userMessage", text: "Saved prompt" }];
+  mockTranscriptLayout({ prompt: 350 }, 1500);
+  const view = render(<SessionView key="previous-pane" {...props} />);
+  await screen.findByText("Saved prompt");
+  const previous = view.container.querySelector<HTMLElement>(".session-scroll")!;
+  previous.scrollTop = 330;
+  fireEvent.scroll(previous);
+  view.rerender(<SessionView key="replacement-pane" {...props} />);
+
+  await screen.findByText("Saved prompt");
+  expect(view.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBe(330);
+});
+
+
+test("a resize before the first history commit keeps the saved position pending", async () => {
+  items = [{ id: "prompt", type: "userMessage", text: "Saved prompt" }];
+  localStorage.setItem("transcript-scroll:a", JSON.stringify({
+    kind: "history", itemId: "prompt", offset: 20, top: 330, source, depth: 0,
+  }));
+  mockTranscriptLayout({ prompt: 350 }, element => element.querySelector("[data-item-id]") ? 1500 : 400);
+  let resized!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  let resolveView!: (view: Response) => void;
+  request.mockImplementation(() => new Promise<Response>(resolve => { resolveView = resolve; }));
+  const view = render(<SessionView {...props} />);
+  await act(async () => {
+    const data = { session, history: { items, next_cursor: null, source, warning: null } };
+    resolveView({ ok: true, json: async () => data } as Response);
+    // Run the observer after the request resolves and before React flushes its updates.
+    for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+    expect(screen.queryByText("Saved prompt")).toBeNull();
+    resized();
+  });
+  await screen.findByText("Saved prompt");
+  expect(view.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBe(330);
+});
+
+
+test("wheel interaction stops automatically paging to the saved position", async () => {
+  items = [{ id: "current", type: "agentMessage", text: "Current answer" }];
+  cursor = "recent";
+  localStorage.setItem("transcript-scroll:a", JSON.stringify({
+    kind: "history", itemId: "target", offset: 20, top: 400, source, depth: 2,
+  }));
+  mockTranscriptLayout({ current: 500, middle: 200 }, 1500);
+  let resolvePage!: (page: Response) => void;
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url: string, init?: RequestInit) => url.includes("/history?")
+    ? new Promise<Response>(resolve => { resolvePage = resolve; })
+    : fetchView(url, init));
+  const view = render(<SessionView {...props} />);
+  await waitFor(() => expect(resolvePage).toBeDefined());
+
+  fireEvent.wheel(view.container.querySelector(".session-scroll")!, { deltaY: 150 });
+  resolvePage(response({
+    items: [{ id: "middle", type: "agentMessage", text: "Another page" }],
+    next_cursor: "still-older", source, warning: null,
+  }));
+  await screen.findByText("Another page");
+  expect(request.mock.calls.filter(([url]) => url.includes("/history?"))).toHaveLength(1);
+});
+
+
 test("subagents nest under their direct parent and event links use matching names", async () => {
   session = { ...session, parent_id: "direct-parent", root_id: "top-parent", depth: 1 };
   children = [

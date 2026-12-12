@@ -59,7 +59,7 @@ test("Markdown section links scroll within the preview instead of opening anothe
 
 const screenshot = { ...file, id: "screenshot", name: "screenshot.png", kind: "image", mime: "image/png", content_url: "/api/artifacts/screenshot/content" };
 
-test("the magnifier toggles fit and actual size, and a drag pans without toggling", () => {
+test("the viewport magnifier remains available while panning the full-size image", () => {
   render(<FilePreview file={screenshot} close={vi.fn()} />);
   const viewport = screen.getByRole("region", { name: "Image preview" });
   const element = screen.getByRole("img", { name: screenshot.name });
@@ -71,30 +71,36 @@ test("the magnifier toggles fit and actual size, and a drag pans without togglin
   vi.spyOn(viewport.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
   fireEvent.load(element);
 
-  const zoom = screen.getByRole("button", { name: "View image at actual size" });
-  vi.spyOn(zoom, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
+  const magnifier = screen.getByRole("button", { name: "View image at actual size" });
+  const surface = screen.getByRole("button", { name: "View screenshot.png at actual size" });
+  expect(magnifier.parentElement).toBe(viewport.parentElement);
+  vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
   expect(viewport.style.getPropertyValue("--media-width")).toBe("1800px");
   expect(viewport.style.getPropertyValue("--media-ratio")).toBe("2");
-  fireEvent.click(zoom, { detail: 1, clientX: 600, clientY: 150 });
-  const fit = screen.getByRole("button", { name: "Fit image to window" });
-  expect(fit.hasAttribute("data-actual-size")).toBe(true);
+  fireEvent.click(surface, { detail: 1, clientX: 600, clientY: 150 });
+  expect(screen.getByRole("button", { name: "Fit image to window" })).toBe(magnifier);
+  expect(surface.hasAttribute("data-actual-size")).toBe(true);
   expect(viewport.scrollLeft).toBe(750);
   expect(viewport.scrollTop).toBe(75);
 
-  fireEvent.pointerDown(fit, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 300, clientY: 100 });
-  fireEvent.pointerMove(fit, { pointerId: 1, pointerType: "mouse", clientX: 220, clientY: 70 });
-  expect(fit.hasAttribute("data-dragging")).toBe(true);
+  fireEvent.pointerDown(surface, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 300, clientY: 100 });
+  fireEvent.pointerMove(surface, { pointerId: 1, pointerType: "mouse", clientX: 220, clientY: 70 });
+  expect(surface.hasAttribute("data-dragging")).toBe(true);
   expect(viewport.scrollLeft).toBe(830);
   expect(viewport.scrollTop).toBe(105);
-  fireEvent.pointerUp(fit, { pointerId: 1, pointerType: "mouse" });
-  fireEvent.click(fit, { detail: 1 });
-  expect(fit.hasAttribute("data-actual-size")).toBe(true);
-  expect(fit.hasAttribute("data-dragging")).toBe(false);
+  fireEvent.pointerUp(surface, { pointerId: 1, pointerType: "mouse" });
+  fireEvent.click(surface, { detail: 1 });
+  expect(surface.hasAttribute("data-actual-size")).toBe(true);
+  expect(surface.hasAttribute("data-dragging")).toBe(false);
 
-  fireEvent.click(fit, { detail: 0 });
-  expect(screen.getByRole("button", { name: "View image at actual size" })).toBe(fit);
+  fireEvent.click(magnifier, { detail: 1 });
+  expect(screen.getByRole("button", { name: "View image at actual size" })).toBe(magnifier);
   expect(viewport.scrollTop).toBe(0);
   expect(viewport.scrollLeft).toBe(0);
+  fireEvent.click(magnifier);
+  expect(surface.hasAttribute("data-actual-size")).toBe(true);
+  expect(viewport.scrollTop).toBe(225);
+  expect(viewport.scrollLeft).toBe(450);
 });
 
 test("an image that already fits opens at its natural size and can open in a new tab", () => {

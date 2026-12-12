@@ -302,3 +302,35 @@ test("delivery mode stays in sync between the parent and open child chat", async
   expect(childChat.getByRole("combobox", delivery).textContent).toContain("After current work");
   expect(localStorage.getItem("delivery-mode")).toBe("queue");
 });
+
+test("the workspace restores the open tabs, their order and selection for that session", async () => {
+  const view = await open();
+  fireEvent.click(screen.getByRole("button", { name: "Open subagents (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat for Review parser" }));
+  fireEvent.click(screen.getByRole("button", { name: "Agent resources" }));
+  const tabList = within(screen.getByRole("tablist", { name: "Session panels" }));
+  fireEvent.keyDown(window, { altKey: true, shiftKey: true, key: "PageUp" });
+  const order = tabList.getAllByRole("tab").map(tab => tab.textContent);
+  expect(order).toEqual(["Subagents", "Subagents · Review parser", "Review parser"]);
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Session tabs" })).getByRole("button", { name: "Maximize panel" }));
+  view.unmount();
+
+  const alternate = render(<SessionWorkspace {...props} id="another-session" />);
+  expect(screen.queryByRole("tablist", { name: "Session panels" })).toBeNull();
+  alternate.unmount();
+
+  render(<SessionWorkspace {...props} />);
+  expect(within(screen.getByRole("tablist", { name: "Session panels" })).getAllByRole("tab").map(tab => tab.textContent)).toEqual(order);
+  expect(screen.getByRole("tab", { name: "Subagents · Review parser", selected: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Restore split view" })).toBeTruthy();
+});
+
+test("an invalid stored tab cannot become the active panel", () => {
+  localStorage.setItem("workspace-tabs:root", JSON.stringify({
+    tabs: [{ kind: "obsolete", sessionId: "root" }, { kind: "agent", sessionId: "../bad" }],
+    selected: "obsolete:root",
+    maximized: true,
+  }));
+  render(<SessionWorkspace {...props} />);
+  expect(screen.queryByRole("tablist", { name: "Session panels" })).toBeNull();
+});

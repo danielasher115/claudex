@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { ChevronRight, CirclePlay, File, FileDiff, FileText, Flower2, GitBranch, Grid2X2, Image, Link2, List, Maximize2, Minimize2, PanelRight, Plus, Video, X } from "lucide-react";
 import { ago, exactTime, project, type Child, type Session } from "../api";
 import { ChangeCounts } from "./Diff";
@@ -14,7 +14,26 @@ import { FAMILY_CHANGES_ID, familyRunId, type ChangedFile } from "../changes";
 
 const Changes = lazy(() => import("./Changes").then(module => ({ default: module.Changes })));
 const FilePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.FilePreview })));
-type Tab = { key: string; kind: "agents" | "sources" | "changes" | "agent"; sessionId: string; runId?: string };
+const tabKinds = ["agents", "sources", "changes", "agent"] as const;
+type Tab = { key: string; kind: typeof tabKinds[number]; sessionId: string; runId?: string };
+type WorkspaceTabs = { tabs: Tab[]; selected: string | null; maximized: boolean };
+
+function readWorkspaceTabs(key: string): WorkspaceTabs {
+  const tabs = new Map<string, Tab>();
+  try {
+    const saved: Partial<WorkspaceTabs> | null = JSON.parse(localStorage.getItem(key) ?? "null");
+    for (const tab of Array.isArray(saved?.tabs) ? saved.tabs : []) {
+      if (!tab || !tabKinds.includes(tab.kind) || typeof tab.sessionId !== "string" || !/^[\w-]{1,128}$/.test(tab.sessionId)) continue;
+      const key = tab.kind + ":" + tab.sessionId;
+      const runId = typeof tab.runId === "string" ? tab.runId : undefined;
+      tabs.set(key, { key, kind: tab.kind, sessionId: tab.sessionId, runId });
+    }
+    const selected = saved?.selected && tabs.has(saved.selected) ? saved.selected : null;
+    return { tabs: [...tabs.values()], selected, maximized: Boolean(selected && saved?.maximized === true) };
+  } catch {
+    return { tabs: [], selected: null, maximized: false };
+  }
+}
 const working = (agent: Child) => agent.status === "active" || agent.status === "starting";
 const sessionTitle = (tab: Tab, sessions: Session[], resources: Record<string, SessionResources>) => resources[tab.sessionId]?.session?.title || sessions.find(session => session.id === tab.sessionId)?.title || Object.values(resources).flatMap(value => value.children).find(child => child.thread_id === tab.sessionId)?.name || "Agent";
 const tabTitle = (tab: Tab, sessions: Session[], resources: Record<string, SessionResources>, rootId: string) => tab.kind === "agent" ? sessionTitle(tab, sessions, resources) : ({ agents: "Subagents", sources: "Sources", changes: "Changes" }[tab.kind] + (tab.sessionId === rootId ? "" : ` · ${sessionTitle(tab, sessions, resources)}`));
@@ -22,14 +41,19 @@ const tabIcon = (kind: Tab["kind"]) => kind === "changes" ? FileDiff : kind === 
 
 export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { sessions: Session[] }) {
   const [resources, setResources] = useState<Record<string, SessionResources>>({});
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const storageKey = "workspace-tabs:" + props.id;
+  const [savedTabs] = useState(() => readWorkspaceTabs(storageKey));
+  const [tabs, setTabs] = useState(savedTabs.tabs);
+  const [selected, setSelected] = useState(savedTabs.selected);
   const [railPreference, setRail] = usePreference("workspace-resource-card", "auto", ["auto", "open", "closed"]);
   const rail = railPreference === "open" || railPreference === "auto" && window.innerWidth >= 1200;
   const [menu, setMenu] = useState(false);
   const [contextMenu, setContextMenu] = useState<string | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
-  const [maximized, setMaximized] = useState(false);
+  const [maximized, setMaximized] = useState(savedTabs.maximized);
+  useLayoutEffect(() => {
+    try { localStorage.setItem(storageKey, JSON.stringify({ tabs, selected, maximized })); } catch { /* Keep using the open workspace when storage is unavailable. */ }
+  }, [storageKey, tabs, selected, maximized]);
   const [splitPreference, setSplitPreference] = usePreference<string>("workspace-split", "50");
   const [dragSplit, setDragSplit] = useState<number | null>(null);
   const dragWidth = useRef<number | null>(null);
@@ -41,7 +65,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
     setDragSplit(null);
     document.body.classList.remove("resizing");
   };
-  const [focus, setFocus] = useState<"main" | "dock">("main");
+  const [focus, setFocus] = useState<"main" | "dock">(savedTabs.selected ? "dock" : "main");
   const [preview, setPreview] = useState<{ source: FamilySource; sessionId: string } | null>(null);
   const layout = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null), menuElement = useRef<HTMLDivElement>(null);

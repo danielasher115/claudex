@@ -4,6 +4,7 @@ import { ArrowDownToLine, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, 
 import { api, mergeItems, project, searchable, type Child, type Delivery, type Item, type Page, type Session } from "../api";
 import { Transcript } from "./Transcript";
 import { usePreference } from "../preferences";
+import { findTranscriptRow, readTranscriptPosition, restoreTranscriptPosition, visibleTranscriptRow, writeTranscriptPosition, type TranscriptPosition } from "../transcriptScroll";
 import { Subagents } from "./Subagents";
 import { Loading, Status } from "./shared";
 import { AttachmentFeedback, AttachmentList, AttachmentPicker, useAttachments } from "./Attachments";
@@ -63,12 +64,20 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const [children, setChildren] = useState<Child[]>([]);
   const attachments = useAttachments(`attachments:${id}`);
   const scroller = useRef<HTMLDivElement>(null);
+  const transcriptColumn = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const follow = useRef(true);
+  const visiblePosition = useRef<TranscriptPosition | null>(null);
+  const restorePosition = useRef<Extract<TranscriptPosition, { kind: "history" }> | null>(null);
+  const restoreCursors = useRef(new Set<string>());
+  const hidden = useRef(false);
+  const columnWidth = useRef<number | null>(null);
+  const saveTimer = useRef<number | null>(null);
   const loadedIds = useRef(new Set<string>());
-  const historyPosition = useRef<Pick<Page, "source" | "next_cursor"> | null>(null);
+  const historyRenderPending = useRef(false);
+  const historyPosition = useRef<(Pick<Page, "source" | "next_cursor"> & { depth: number }) | null>(null);
   const olderRequest = useRef<AbortController | null>(null);
   const lastScrollTop = useRef(0);
   const prependAnchor = useRef<{ node?: HTMLElement; offset: number; heightBelow: number } | null>(null);
@@ -88,7 +97,9 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       const incomingIds = data.history.items.filter(item => item.type !== "turn").map(item => item.id);
       const gap = loadedIds.current.size > 0 && incomingIds.length > 0 && !incomingIds.some(itemId => loadedIds.current.has(itemId));
       const replace = sourceChanged || gap;
-      setSession(data.session); setItems(previous => replace ? data.history.items : mergeItems(previous, data.history.items));
+      setSession(data.session);
+      historyRenderPending.current = true;
+      setItems(previous => replace ? data.history.items : mergeItems(previous, data.history.items));
       if (replace) {
         olderRequest.current?.abort();
         olderRequest.current = null;
@@ -98,7 +109,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       }
       if (!historyPosition.current || replace) {
         const { source, next_cursor } = data.history;
-        historyPosition.current = { source, next_cursor };
+        historyPosition.current = { source, next_cursor, depth: 0 };
         setHasEarlier(Boolean(next_cursor));
       }
       incomingIds.forEach(itemId => loadedIds.current.add(itemId));
@@ -141,17 +152,37 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   }, [draft]);
   useEffect(() => { if (!embedded) document.title = `${session?.title ?? "Session"} · Claudex`; }, [embedded, session?.title]);
   useEffect(() => { if (receipt) { const timer = setTimeout(() => setReceipt(""), 4000); return () => clearTimeout(timer); } }, [receipt]);
-  useLayoutEffect(() => {
+  const flushScrollPosition = useCallback(() => {
+    if (saveTimer.current === null) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    if (visiblePosition.current) writeTranscriptPosition(id, visiblePosition.current);
+  }, [id]);
+  const rememberScrollPosition = useCallback(() => {
     const element = scroller.current;
-    if (!element) return;
-    const anchor = prependAnchor.current;
-    if (anchor) {
-      if (anchor.node && element.contains(anchor.node)) element.scrollTop += anchor.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
-      else element.scrollTop = element.scrollHeight - anchor.heightBelow;
-      prependAnchor.current = null;
-    } else if (follow.current) element.scrollTop = element.scrollHeight;
-    lastScrollTop.current = element.scrollTop;
-  }, [items, session?.messages]);
+    const position = historyPosition.current;
+    if (!element?.clientHeight || !position || historyRenderPending.current) return;
+    const anchor = follow.current ? undefined : visibleTranscriptRow(element);
+    visiblePosition.current = follow.current ? { kind: "latest" } : {
+      kind: "history", itemId: anchor?.itemId, offset: anchor?.offset ?? 0, top: element.scrollTop,
+      source: position.source, depth: position.depth,
+    };
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(flushScrollPosition, 150);
+  }, [flushScrollPosition]);
+  const interruptScrollRestore = useCallback(() => { restorePosition.current = null; }, []);
+  useLayoutEffect(() => {
+    const saved = readTranscriptPosition(id);
+    visiblePosition.current = saved;
+    restorePosition.current = saved?.kind === "history" ? saved : null;
+    follow.current = !restorePosition.current;
+    setFollowing(follow.current);
+    window.addEventListener("pagehide", flushScrollPosition);
+    return () => {
+      window.removeEventListener("pagehide", flushScrollPosition);
+      flushScrollPosition();
+    };
+  }, [id, flushScrollPosition]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!active || !keyboardActive) return;
@@ -167,10 +198,11 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     if (!matches?.length) return;
     const next = (index + matches.length) % matches.length;
     setMatch(next);
+    interruptScrollRestore();
     follow.current = false; setFollowing(false);
     matches[next].scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     matches.forEach((element, i) => element.classList.toggle("search-current", i === next));
-  }, []);
+  }, [interruptScrollRestore]);
   useEffect(() => { if (deferredFind) navigateMatch(0); }, [deferredFind, navigateMatch]);
   const older = useCallback(async () => {
     const position = historyPosition.current;
@@ -186,21 +218,16 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
         return;
       }
       const element = scroller.current;
-      if (element) {
-        const viewport = element.getBoundingClientRect();
-        const node = Array.from(element.querySelectorAll<HTMLElement>("[data-item-id], [data-work-turn]")).find(row => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.bottom > viewport.top && bounds.top < viewport.top + element.clientHeight;
-        });
+      if (element?.clientHeight) {
+        const anchor = visibleTranscriptRow(element);
         prependAnchor.current = {
-          node,
-          offset: node ? node.getBoundingClientRect().top - viewport.top : 0,
-          heightBelow: element.scrollHeight - element.scrollTop,
+          node: anchor?.node, offset: anchor?.offset ?? 0, heightBelow: element.scrollHeight - element.scrollTop,
         };
       }
       const nextCursor = page.next_cursor === position.next_cursor ? null : page.next_cursor;
-      historyPosition.current = { source: page.source, next_cursor: nextCursor };
+      historyPosition.current = { source: page.source, next_cursor: nextCursor, depth: position.depth + 1 };
       setHasEarlier(Boolean(nextCursor));
+      historyRenderPending.current = true;
       setItems(previous => mergeItems(previous, page.items, true));
       setError("");
       page.items.filter(item => item.type !== "turn").forEach(item => loadedIds.current.add(item.id));
@@ -213,12 +240,73 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       }
     }
   }, [id, refresh]);
+  const syncScroll = useCallback(() => {
+    const element = scroller.current;
+    if (!element?.clientHeight) { hidden.current = true; return; }
+    const position = historyPosition.current;
+    if (!position || historyRenderPending.current) return;
+    const width = transcriptColumn.current?.clientWidth ?? element.clientWidth;
+    const resized = columnWidth.current !== null && width !== columnWidth.current;
+    const wasHidden = hidden.current;
+    columnWidth.current = width;
+    hidden.current = false;
+    const prepend = prependAnchor.current;
+    if (prepend) {
+      if (prepend.node && element.contains(prepend.node)) {
+        element.scrollTop += prepend.node.getBoundingClientRect().top - element.getBoundingClientRect().top - prepend.offset;
+      } else element.scrollTop = element.scrollHeight - prepend.heightBelow;
+      prependAnchor.current = null;
+    }
+    const target = restorePosition.current;
+    if (target) {
+      const sameSource = target.source === position.source;
+      const node = sameSource ? findTranscriptRow(element, target.itemId) : undefined;
+      const canSearch = sameSource && target.itemId && !loadedIds.current.has(target.itemId);
+      const cursor = position.next_cursor;
+      const budget = Math.min(target.depth + 8, 100);
+      if (!node && canSearch && olderRequest.current) return;
+      if (!node && canSearch && cursor && restoreCursors.current.size < budget && !restoreCursors.current.has(cursor)) {
+        restoreCursors.current.add(cursor);
+        void older();
+        lastScrollTop.current = element.scrollTop;
+        return;
+      }
+      restoreTranscriptPosition(element, target, node);
+      restorePosition.current = null;
+    } else if ((wasHidden || resized) && !follow.current && visiblePosition.current?.kind === "history") {
+      const saved = visiblePosition.current;
+      restoreTranscriptPosition(element, saved, findTranscriptRow(element, saved.itemId));
+    } else if (!prepend && follow.current) {
+      element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    }
+    lastScrollTop.current = element.scrollTop;
+  }, [older]);
+  // ResizeObserver can run after history refs advance but before React commits the corresponding rows.
+  useLayoutEffect(() => { historyRenderPending.current = false; }, [items]);
+  useLayoutEffect(syncScroll, [syncScroll, active, items, session?.messages, earlier, error]);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncScroll);
+    observer.observe(element);
+    if (transcriptColumn.current) observer.observe(transcriptColumn.current);
+    return () => observer.disconnect();
+  }, [syncScroll]);
   const onScroll = (element: HTMLDivElement) => {
     const { scrollTop: top, scrollHeight, clientHeight } = element;
+    if (!clientHeight || !historyPosition.current || historyRenderPending.current) return;
+    const width = transcriptColumn.current?.clientWidth ?? element.clientWidth;
+    const resized = columnWidth.current !== null && width !== columnWidth.current;
+    if (resized || (hidden.current && visiblePosition.current)) { syncScroll(); return; }
+    if (top === lastScrollTop.current) return;
+    columnWidth.current = width;
+    hidden.current = false;
+    interruptScrollRestore();
     const loadEarlier = hasEarlier && active && !find.trim() && top < lastScrollTop.current && top <= 160 && scrollHeight > clientHeight;
     lastScrollTop.current = top;
     follow.current = !loadEarlier && scrollHeight - top - clientHeight < 100;
     setFollowing(follow.current);
+    rememberScrollPosition();
     if (loadEarlier) void older();
   };
   const saveRequest = (value: PendingRequest | null) => { request.current = value; if (value) localStorage.setItem(`pending:${id}`, JSON.stringify(value)); else localStorage.removeItem(`pending:${id}`); };
@@ -236,7 +324,8 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       const storedFiles = JSON.parse(localStorage.getItem(`attachments:${id}`) ?? "[]") as { id: string }[];
       localStorage.setItem(`attachments:${id}`, JSON.stringify(storedFiles.filter(a => !submittedFiles.includes(a.id))));
       window.dispatchEvent(new CustomEvent("codex:message-sent", { detail: { id, text: submitted, attachments: submittedFiles } }));
-      setDraft(current => current === submitted ? "" : current); saveRequest(null); follow.current = true; setFollowing(true);
+      setDraft(current => current === submitted ? "" : current); saveRequest(null);
+      interruptScrollRestore(); follow.current = true; setFollowing(true); rememberScrollPosition();
       setSession(current => current ? { ...current, messages: [...(current.messages ?? []).filter(m => m.id !== result.id), result] } : current);
       setReceipt(result.status === "delivered" ? "Message delivered" : (result.mode ?? deliveryMode) === "steer" ? "Steering pending delivery" : session?.status === "active" ? "Waiting for current work to finish" : "Follow-up iteration queued");
       void refresh(); onChange();
@@ -277,14 +366,17 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const latestFiles = reviewFiles ?? latestChanges?.files;
   const runEndings = useMemo(() => new Map(runs.filter(run => run.files.length).map(run => [run.lastItemId, run])), [runs]);
   const pending = session?.messages?.filter(m => !["delivered", "cancelled"].includes(m.status)) ?? [];
-  const jump = () => { follow.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); };
+  const jump = () => {
+    interruptScrollRestore(); follow.current = true; setFollowing(true); rememberScrollPosition();
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
+  };
   return <>
     <header className="session-header"><div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-line bg-code"><SquareTerminal className="size-[17px] text-muted" /></div><div className="min-w-0 flex-1"><h1 className="truncate text-[14px] font-semibold" title={session?.title}>{session?.title ?? "Loading session..."}</h1><div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-faint"><span title={session?.cwd} className="max-w-60 truncate">{project(session?.cwd ?? "")}</span>{session?.model && <span>{session.model}</span>}{session && <Status status={session.status} />}</div></div><div className="flex shrink-0 gap-0.5">{headerActions}{session?.status === "active" && <button className="secondary-button mr-2 !border-transparent !bg-transparent !text-ink" aria-label="Stop agent" disabled={stopping} onClick={() => void stop()}><Square className="size-3 fill-current" />{stopping ? "Stopping..." : "Stop"}</button>}{!onReviewChanges && <button className="icon-button" aria-label="Review changes" title="Review run changes" onClick={() => reviewChanges(runs.at(-1)?.id)}><FileDiff className="size-4" /></button>}<button className="icon-button" aria-label="Search conversation" title="Find in conversation (Ctrl F)" onClick={() => { setSearchOpen(!searchOpen); requestAnimationFrame(() => search.current?.focus()); }}><Search className="size-4" /></button><button className="icon-button hidden sm:flex" aria-label={expanded ? "Collapse tools" : "Expand tools"} title={expanded ? "Collapse tools" : "Expand tools"} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronsDownUp className="size-4" /> : <ChevronsUpDown className="size-4" />}</button>{!embedded && <button className="icon-button" aria-label={isPinned ? "Unpin session" : "Pin session"} title={isPinned ? "Unpin session" : "Pin session"} onClick={togglePin}><Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} /></button>}<button className={`icon-button ${info ? "bg-hover" : ""}`} aria-label="Session details" aria-expanded={info} title="Session details" onClick={() => setInfo(!info)}><Info className="size-4" /></button></div></header>
     {reviewRun !== null && <Suspense fallback={<Loading label="Opening changes" />}><Changes runs={runs} initialRun={reviewRun} close={() => setReviewRun(null)} /></Suspense>}
     {info && session && <Suspense fallback={<Loading label="Opening session details" />}><SessionDetails key={id} session={session} close={() => setInfo(false)} /></Suspense>}
     {searchOpen && <div className="conversation-search"><Search className="size-3.5 text-faint" /><input ref={search} aria-label="Find in conversation" placeholder="Find in loaded conversation..." value={find} onChange={e => setFind(e.target.value)} onKeyDown={e => { if (e.key === "Enter") navigateMatch(match + (e.shiftKey ? -1 : 1)); }} className="min-w-0 flex-1 bg-transparent text-xs outline-none" /><span className="whitespace-nowrap text-[11px] text-faint">{deferredFind ? matchIds.size ? `${Math.min(match + 1, matchIds.size)} / ${matchIds.size}` : "No matches" : ""}</span><button className="icon-button" aria-label="Previous match" disabled={!matchIds.size} onClick={() => navigateMatch(match - 1)}><ChevronUp className="size-3.5" /></button><button className="icon-button" aria-label="Next match" disabled={!matchIds.size} onClick={() => navigateMatch(match + 1)}><ChevronDown className="size-3.5" /></button><button className="icon-button" aria-label="Close conversation search" onClick={() => { setSearchOpen(false); setFind(""); }}><X className="size-3.5" /></button></div>}
-    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); } }} onScroll={event => onScroll(event.currentTarget)} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-      <div className="conversation-column pb-8 pt-3">
+    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} onWheel={interruptScrollRestore} onTouchStart={interruptScrollRestore} onPointerDown={interruptScrollRestore} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); rememberScrollPosition(); } }} onScroll={event => onScroll(event.currentTarget)} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div ref={transcriptColumn} className="conversation-column pb-8 pt-3">
         {(session?.parent_id || launchChild) && <div className="mb-3 flex items-center justify-between gap-3 text-[11px] text-faint">{session?.parent_id ? <button className="flex items-center gap-1.5 hover:text-ink" onClick={() => select?.(session.parent_id!)}><GitBranch className="size-3.5" />Back to parent</button> : <span />}{launchChild && <button className="flex items-center gap-1.5 hover:text-ink" onClick={launchChild}><GitBranch className="size-3.5" />Launch subagent</button>}</div>}
         {!onResources && <Subagents id={id} agents={children} select={select} />}
         {hasEarlier && <button disabled={earlier} className="earlier-button" onClick={() => void older()}>{earlier ? <Loading label="Loading earlier turns" /> : <><Clock3 className="size-3.5" />Load earlier conversation<ChevronUp className="size-3.5" /></>}</button>}

@@ -90,9 +90,9 @@ function ToolWork({ block, expanded, matchedIds, select, session, agents }: Work
   const only = activities.length === 1 ? itemRecord(activities[0]) : null;
   const running = only && ["inProgress", "running"].includes(String(only.status));
   const multiPatch = only?.type === "fileChange" && Array.isArray(only.changes) && only.changes.length !== 1;
-  if (!block.active && only && !running && !multiPatch) return <div className="desktop-tool" data-work-turn={block.turnId}><ConversationItem sessionId={session?.id} item={activities[0]} expanded={expanded} matched={matchedIds?.has(activities[0].id)} select={select} agents={agents} compact /></div>;
+  if (!block.active && only && !running && !multiPatch) return <div className="desktop-tool" data-work-turn={block.turnId} data-work-item={activities[0].id}><ConversationItem sessionId={session?.id} item={activities[0]} expanded={expanded} matched={matchedIds?.has(activities[0].id)} select={select} agents={agents} compact /></div>;
   const label = block.active ? liveLabel(block, session) : summary(activities);
-  return <section className="worklog" data-work-turn={block.turnId} aria-label="Agent work">
+  return <section className="worklog" data-work-turn={block.turnId} data-work-item={activities[0].id} aria-label="Agent work">
     <button type="button" aria-expanded={open} onClick={() => setChoice(!open)} className="worklog-toggle"><span aria-live={block.active ? "polite" : undefined} className="min-w-0 truncate">{label}</span><ChevronRight className={`worklog-chevron size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} /></button>
     {open && <div className="worklog-content">{activities.map(item => <ConversationItem sessionId={session?.id} key={item.id} item={item} expanded={expanded} matched={matchedIds?.has(item.id)} select={select} agents={agents} compact />)}</div>}
   </section>;

@@ -14,6 +14,13 @@
   gap: 4px;
 }
 
+.file-preview-media-viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .file-preview-media-scroll {
   --media-width-limit: calc(100vw - 2 * var(--media-margin) - 2px);
   --media-height-limit: max(1px, calc(100dvh - 2 * var(--media-margin) - var(--media-header-height) - 2px));
@@ -45,7 +52,6 @@
 }
 
 .file-preview-image {
-  position: relative;
   cursor: zoom-in;
   user-select: none;
   touch-action: pan-x pan-y;
@@ -68,7 +74,7 @@
 .file-preview-image-magnifier {
   position: absolute;
   inset-block-start: 8px;
-  inset-inline-end: 8px;
+  inset-inline-end: 18px;
   display: grid;
   place-items: center;
   width: 32px;
@@ -76,7 +82,11 @@
   border-radius: 8px;
   color: white;
   background: rgb(0 0 0 / 0.72);
-  pointer-events: none;
+}
+
+.file-preview-image-magnifier:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -4px;
 }
 
 .file-preview-image:focus-visible {

@@ -72,11 +72,11 @@ function MediaPreview({ file, close }: PreviewProps) {
     zoomCenter.current = null;
   }, [actualSize]);
 
-  function toggleZoom(event: MouseEvent<HTMLButtonElement>) {
-    if (event.detail && dragged.current) return;
+  function toggleZoom(event?: MouseEvent<HTMLButtonElement>) {
+    if (event?.detail && dragged.current) return;
     if (!actualSize) {
-      const bounds = event.currentTarget.getBoundingClientRect();
-      zoomCenter.current = event.detail && bounds.width && bounds.height
+      const bounds = event?.currentTarget.getBoundingClientRect();
+      zoomCenter.current = event?.detail && bounds?.width && bounds.height
         ? { x: (event.clientX - bounds.left) / bounds.width, y: (event.clientY - bounds.top) / bounds.height }
         : { x: 0.5, y: 0.5 };
     }
@@ -118,33 +118,39 @@ function MediaPreview({ file, close }: PreviewProps) {
   }
   const openLabel = image ? "Open image in new tab" : "Open video in new tab";
   const zoomLabel = actualSize ? "Fit image to window" : "View image at actual size";
+  const surfaceLabel = actualSize ? `Fit ${file.name} to window` : `View ${file.name} at actual size`;
   return <Dialog title={`Preview of ${file.name}`} subtitle={file.source_path} close={close} className="file-preview file-preview-media" actions={<>
     <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
     <a href={contentUrl} download={file.name} className="icon-button" aria-label="Download" title="Download"><Download className="size-3.5" /></a>
   </>}>
-    <div ref={viewport} className="file-preview-media-scroll" style={mediaStyle} role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
-      <div ref={stage} className="file-preview-media-stage">
-        {failed ? <p role="alert" className="m-auto p-4 text-sm text-removed-ink">Could not load this {image ? "image" : "video"}.</p>
-          : image ? <button
-              type="button"
-              className="file-preview-image"
-              aria-label={canZoom ? zoomLabel : undefined}
-              title={canZoom ? zoomLabel : undefined}
-              disabled={!canZoom}
-              data-actual-size={actualSize || undefined}
-              data-dragging={dragging || undefined}
-              onClick={toggleZoom}
-              onPointerDown={startPan}
-              onPointerMove={movePan}
-              onPointerUp={finishPan}
-              onPointerCancel={finishPan}
-              onLostPointerCapture={finishPan}
-            >
-              <img src={contentUrl} alt={file.name} draggable={false} onLoad={event => updateSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
-              {canZoom && <span className="file-preview-image-magnifier">{actualSize ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}</span>}
-            </button>
-          : <video src={contentUrl} aria-label={file.name} controls preload="metadata" onLoadedMetadata={event => updateSize(event.currentTarget.videoWidth, event.currentTarget.videoHeight)} onError={() => setFailed(true)} />}
+    <div className="file-preview-media-viewport">
+      <div ref={viewport} className="file-preview-media-scroll" style={mediaStyle} role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
+        <div ref={stage} className="file-preview-media-stage">
+          {failed ? <p role="alert" className="m-auto p-4 text-sm text-removed-ink">Could not load this {image ? "image" : "video"}.</p>
+            : image ? <button
+                type="button"
+                className="file-preview-image"
+                aria-label={canZoom ? surfaceLabel : undefined}
+                title={canZoom ? zoomLabel : undefined}
+                disabled={!canZoom}
+                tabIndex={-1}
+                data-actual-size={actualSize || undefined}
+                data-dragging={dragging || undefined}
+                onClick={toggleZoom}
+                onPointerDown={startPan}
+                onPointerMove={movePan}
+                onPointerUp={finishPan}
+                onPointerCancel={finishPan}
+                onLostPointerCapture={finishPan}
+              >
+                <img src={contentUrl} alt={file.name} draggable={false} onLoad={event => updateSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
+              </button>
+            : <video src={contentUrl} aria-label={file.name} controls preload="metadata" onLoadedMetadata={event => updateSize(event.currentTarget.videoWidth, event.currentTarget.videoHeight)} onError={() => setFailed(true)} />}
+        </div>
       </div>
+      {canZoom && !failed && <button type="button" className="file-preview-image-magnifier" aria-label={zoomLabel} title={zoomLabel} onClick={() => toggleZoom()}>
+        {actualSize ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
+      </button>}
     </div>
   </Dialog>;
 }
