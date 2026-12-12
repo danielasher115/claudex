@@ -140,7 +140,7 @@ class ThreadLifecycle:
                 self.released.clear()
                 self.connection = service.rpc.ws
             self.released.intersection_update(loaded)
-            agents = {r['session_id']: dict(r) for r in service.db.execute('SELECT * FROM agents')}
+            agents = {r['session_id']: dict(r) for r in service.db.execute('SELECT session_id, turn_id, created_at FROM agents')}
             for sid, agent in agents.items():
                 if sid in self.released or sid not in loaded and agent['turn_id']:
                     continue

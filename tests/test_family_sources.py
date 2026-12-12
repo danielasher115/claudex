@@ -39,7 +39,7 @@ def test_sources_pages_keep_prepared_files_and_public_evidence_without_loading_t
             return await super().call(method, params)
 
     instance.rpc = SourceRuntime()
-    instance.history.records = lambda *args: (_ for _ in ()).throw(AssertionError("Full rollout scan"))
+    instance.history.iter_records = lambda *args: (_ for _ in ()).throw(AssertionError("Full rollout scan"))
     client = TestClient(app, base_url="http://localhost:8767")
     first = client.get("/api/sessions/b/sources")
     assert first.status_code == 200
@@ -136,7 +136,7 @@ def test_inventory_skips_turn_work_and_keeps_old_item_preview_anchors(tmp_path):
     assert client.get(response.json()["content_url"]).text == "# Older report"
 
 
-def test_recorded_inventory_pages_keep_anchors_without_caching_the_rollout(tmp_path):
+def test_recorded_inventory_pages_keep_anchors_and_reuse_the_rollout_index(tmp_path):
     rollout = tmp_path / "sessions" / "test.jsonl"
     rollout.parent.mkdir()
     report = tmp_path / "older.md"
@@ -156,9 +156,11 @@ def test_recorded_inventory_pages_keep_anchors_without_caching_the_rollout(tmp_p
     client = TestClient(app, base_url="http://localhost:8767")
     first = client.get("/api/sessions/a/sources", params={"view": "inventory"}).json()
     assert first["source"] == "recorded" and first["next_cursor"] == "record:1" and first["items"] == []
+    index = instance.history.indexes[rollout.resolve()]
     second = client.get("/api/sessions/a/sources", params={"view": "inventory", "cursor": first["next_cursor"]}).json()
     assert second["items"] == [{"id": "record-0", **record["payload"]}]
-    assert second["next_cursor"] is None and not instance.history.cache
+    assert second["next_cursor"] is None and not instance.pages
+    assert instance.history.indexes[rollout.resolve()] is index
     response = client.post("/api/sessions/a/files/preview", headers={"origin": "http://localhost:8767"},
                            json={"item_id": second["items"][0]["id"], "href": str(report)})
     assert response.status_code == 200

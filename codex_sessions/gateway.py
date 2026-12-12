@@ -179,7 +179,9 @@ class Gateway:
         except (RpcError, OSError, TimeoutError) as exc:
             self.rpc.error = str(exc)
         managed = {r[0] for r in self.db.execute("SELECT id FROM managed")}
-        agent_rows = {r["session_id"]: dict(r) for r in self.db.execute("SELECT * FROM agents")}
+        agent_rows = {r["session_id"]: dict(r) for r in self.db.execute(
+            "SELECT session_id, parent_id, name, sandbox, cwd, turn_id, created_at FROM agents"
+        )}
         sessions = []
         for session_id in rows.keys() | live.keys() | agent_rows.keys():
             row, thread = rows.get(session_id, {}), live.get(session_id, {})

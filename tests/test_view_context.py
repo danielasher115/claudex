@@ -46,7 +46,7 @@ def test_view_never_loads_full_recorded_details_or_history_for_usage(tmp_path):
         service.session = AsyncMock(return_value={'id': 'a'})
         service.details.get = AsyncMock(side_effect=AssertionError('full details must not load'))
         service.details.recorded = Mock(side_effect=AssertionError('full recorded scan must not load'))
-        service.history.records = Mock(side_effect=AssertionError('full history must not load'))
+        service.history.iter_records = Mock(side_effect=AssertionError('full history must not load'))
         service.history.sessions = lambda: []
         service.details.token_usage['a'] = {'last': {'inputTokens': 450, 'totalTokens': 500},
                                             'total': {'totalTokens': 9000000}, 'modelContextWindow': 1000}
@@ -111,7 +111,7 @@ def test_context_usage_reads_only_a_bounded_tail_and_caches_file_signature(tmp_p
     rollout.write_bytes(event(1) + b'x' * (TAIL_LIMIT * 3) + b'\n' + event(500))
     history = History(tmp_path)
     history.sessions = lambda: [{'id': 'a', 'rollout_path': str(rollout)}]
-    history.records = lambda row: (_ for _ in ()).throw(AssertionError('full history must not load'))
+    history.iter_records = lambda row: (_ for _ in ()).throw(AssertionError('full history must not load'))
     original = Path.open
     reads = []
 
