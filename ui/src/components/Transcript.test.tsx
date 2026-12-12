@@ -209,3 +209,18 @@ test("long native turns use completion time when measuring the gap before the ne
   ]} />);
   expect(container.querySelectorAll("[data-timeline-separator]")).toHaveLength(1);
 });
+
+test("empty reasoning does not split a sequence of tools into separate disclosures", () => {
+  render(<Transcript items={[
+    marker, user, command,
+    { id: "quiet", turn_id: "t", type: "reasoning", summary: [], content: [] },
+    { ...command, id: "later-command", command: "npm run build" }, final,
+  ]} />);
+  const group = screen.getByRole("button", { name: "Ran 2 commands" });
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("button", { name: /Terminal/ })).toBeNull();
+  fireEvent.click(group);
+  expect(screen.getAllByRole("button", { name: /Terminal/ })).toHaveLength(2);
+  fireEvent.click(group);
+  expect(screen.queryByRole("button", { name: /Terminal/ })).toBeNull();
+});

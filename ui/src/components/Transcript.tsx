@@ -31,7 +31,7 @@ function summary(items: Item[]) {
     return `Edited ${files.size} file${files.size === 1 ? "" : "s"}`;
   }
   if (records.length && records.every(record => record.type === "webSearch")) return "Searched the web";
-  return "Worked";
+  return `Used ${records.length} tool${records.length === 1 ? "" : "s"}`;
 }
 
 function liveLabel(block: WorkBlock, session?: Session | null) {
@@ -64,7 +64,12 @@ function Work(props: WorkProps) {
   const { block, expanded, matchedIds, select, session, agents } = props;
   const groups: { reasoning: boolean; items: Item[] }[] = [];
   for (const item of block.items) {
-    const reasoning = itemRecord(item).type === "reasoning";
+    const record = itemRecord(item);
+    const reasoning = record.type === "reasoning";
+    if (reasoning) {
+      const { heading, content } = reasoningOf(record);
+      if (!heading && !content) continue;
+    }
     const last = groups.at(-1);
     if (last?.reasoning === reasoning) last.items.push(item);
     else groups.push({ reasoning, items: [item] });

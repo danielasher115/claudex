@@ -5,6 +5,7 @@ import { AttachmentFeedback, AttachmentList, AttachmentPicker, useAttachments } 
 import { Dialog } from "./shared";
 import { Select } from "./Select";
 import { useModels } from "./Models";
+import { usePreference } from "../preferences";
 
 export function Launch({ parent, close, launched }: { parent?: Session; close: () => void; launched: (id: string) => void }) {
   const [prompt, setPrompt] = useState(() => localStorage.getItem("launch-prompt") ?? "");
@@ -18,7 +19,7 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
       .catch(() => {});
     return () => controller.abort();
   }, [parent?.cwd]);
-  const [model, setModel] = useState("");
+  const [chosenModel, setModel] = usePreference<string>("launch-model", "");
   const [sandbox, setSandbox] = useState(parent?.sandbox ?? (parent ? "read-only" : "workspace-write"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -26,8 +27,11 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
   const [sessionSummary, setSessionSummary] = useState("");
   const attachments = useAttachments("launch-attachments");
   const { catalog, error: modelError } = useModels();
-  const [effort, setEffort] = useState("high");
-  useEffect(() => { if (catalog && !model) setModel(catalog.default_model); }, [catalog, model]);
+  const [chosenEffort, setEffort] = usePreference<string>("launch-effort", "high");
+  const modelInfo = catalog?.models.find(option => option.id === chosenModel)
+    ?? catalog?.models.find(option => option.id === catalog.default_model);
+  const model = modelInfo?.id ?? "";
+  const effort = modelInfo?.efforts.includes(chosenEffort) ? chosenEffort : modelInfo?.default_effort ?? "high";
   const pending = useRef<{ fingerprint: string; id: string } | null>((() => { try { return JSON.parse(localStorage.getItem("launch-request") ?? "null"); } catch { return null; } })());
   useEffect(() => { localStorage.setItem("launch-prompt", prompt); }, [prompt]);
   const start = async () => {
@@ -46,8 +50,8 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
     <label className="block text-xs font-medium">Task<textarea autoFocus required value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Describe the work and the result you need..." rows={5} className="mt-2 w-full resize-y rounded-lg border border-line bg-code p-3 text-sm font-normal outline-none focus:border-faint" /></label>
     <label className="block text-xs font-medium">Session name <span className="font-normal text-faint">(optional)</span><input value={name} onChange={e => setName(e.target.value)} className="launch-input" placeholder="A short name for this agent" /></label>
     <label className="block text-xs font-medium">Workspace<input required value={cwd} onChange={e => setCwd(e.target.value)} className="launch-input font-mono" placeholder="/absolute/path/to/project" /></label>
-    <div className="grid grid-cols-2 gap-3"><div className="text-xs font-medium"><div className="mb-2">Model</div><Select label="Model" value={model} onChange={next => { setModel(next); setEffort(catalog?.models.find(m => m.id === next)?.default_effort ?? "high"); }} className="w-full !py-2" disabled={!catalog} options={catalog?.models.map(m => ({ value: m.id, label: `${m.name}${m.is_default ? " (default)" : ""}` })) ?? [{ value: "", label: "Loading models..." }]} /></div><div className="text-xs font-medium"><div className="mb-2">Reasoning effort</div><Select label="Reasoning effort" value={effort} onChange={setEffort} className="w-full !py-2" options={(catalog?.models.find(m => m.id === model)?.efforts ?? ["high"]).map(e => ({ value: e, label: e }))} /></div></div>
-    {catalog?.models.find(m => m.id === model) && <p className="-mt-1 text-[11px] text-faint">{catalog.models.find(m => m.id === model)?.claude_comparison} · Approximate task role</p>}{modelError && <p className="text-xs text-removed-ink">{modelError}</p>}
+    <div className="grid grid-cols-2 gap-3"><div className="text-xs font-medium"><div className="mb-2">Model</div><Select label="Model" value={model} onChange={setModel} className="w-full !py-2" disabled={!catalog} options={catalog?.models.map(m => ({ value: m.id, label: `${m.name}${m.is_default ? " (default)" : ""}` })) ?? [{ value: "", label: "Loading models..." }]} /></div><div className="text-xs font-medium"><div className="mb-2">Reasoning effort</div><Select label="Reasoning effort" value={effort} onChange={setEffort} className="w-full !py-2" options={(modelInfo?.efforts ?? ["high"]).map(e => ({ value: e, label: e }))} /></div></div>
+    {modelInfo && <p className="-mt-1 text-[11px] text-faint">{modelInfo.claude_comparison} · Approximate task role</p>}{modelError && <p className="text-xs text-removed-ink">{modelError}</p>}
     <div className="text-xs font-medium"><div className="mb-2">Sandbox</div><Select label="Sandbox" value={sandbox} onChange={setSandbox} className="w-full !py-2" options={[{ value: "read-only", label: "Read only" }, { value: "workspace-write", label: "Workspace write" }, ...(!parent ? [{ value: "danger-full-access", label: "Full access" }] : [])]} /></div>
     <div className="rounded-lg border border-dashed border-line p-3" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void attachments.upload(e.dataTransfer.files); }}><div className="flex items-center gap-2 text-xs text-muted"><Paperclip className="size-3.5" /><span className="flex-1">Documents, images, code or transcript summaries</span><AttachmentPicker attachments={attachments} /></div><AttachmentList files={attachments.files} remove={id => attachments.setFiles(current => current.filter(a => a.id !== id))} /><AttachmentFeedback attachments={attachments} /></div>
     <p className="text-[11px] leading-relaxed text-faint">Every file is prepared before launch. The agent gets native delegation tools, inherited attachment context and parent/child tracking.</p>

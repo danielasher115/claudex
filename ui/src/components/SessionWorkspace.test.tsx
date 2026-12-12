@@ -26,7 +26,7 @@ beforeEach(() => {
     session: url.includes("/child/") ? child : root,
     children: url.includes("/child/") ? [] : children,
     history: { items: url.includes("/child/") ? childItems : items, source: "codex", next_cursor: null, warning: null },
-  } : url.endsWith("/sources") ? { items: childItems, next_cursor: null, source: "codex" } : { status: "available", processes: [] }), { status: 200 }));
+  } : url.includes("/sources") ? { items: url.includes("/child/") ? childItems : items, next_cursor: null, source: "codex" } : { status: "available", processes: [] }), { status: 200 }));
   vi.stubGlobal("fetch", fetcher);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -164,23 +164,26 @@ test("child resource tabs keep their own diff live after closing the chat tab", 
   expect(screen.getByRole("tab", { name: "Changes · Review parser" }).getAttribute("aria-selected")).toBe("true");
 });
 
-test("earlier Sources paginate history even while older loaded steps are folded", async () => {
-  items = Array.from({ length: 120 }, (_, i) => ({ id: `step-${i}`, type: "commandExecution", command: "git status", status: "completed" }));
-  const original = fetcher.getMockImplementation() as (url: string) => Promise<Response>;
+test("Sources finds earlier parent and child files without opening their transcript pages", async () => {
+  const priorReply = fetcher.getMockImplementation() as (url: string) => Promise<Response>;
   fetcher.mockImplementation(async (url: string) => {
-    if (url.includes("/history?")) return new Response(JSON.stringify({ items: [{ id: "earlier-file", type: "userMessage", content: [], attachments: [screenshot] }], next_cursor: null, source: "codex" }), { status: 200 });
-    const result = await original(url);
-    if (!url.endsWith("/view")) return result;
-    const data = await result.json(); data.history.next_cursor = "before";
-    return new Response(JSON.stringify(data), { status: 200 });
+    if (!url.includes("view=inventory")) return priorReply(url);
+    const childPage = url.includes("/child/");
+    const page = url.includes("cursor=");
+    const file = { ...screenshot, id: childPage ? "child-early" : "parent-early", name: childPage ? "child-early.png" : "parent-early.png" };
+    return new Response(JSON.stringify({
+      items: page ? [{ id: file.id, type: "userMessage", attachments: [file] }] : [],
+      next_cursor: page ? null : "older", source: "codex",
+    }), { status: 200 });
   });
   await open();
   const rail = screen.getByRole("complementary", { name: "Session resources" });
   fireEvent.click(within(rail).getByRole("button", { name: "Sources" }));
-  fireEvent.click(screen.getByRole("button", { name: "Load sources from earlier conversation" }));
-  await within(screen.getByRole("tabpanel", { name: "Sources" })).findByRole("button", { name: "Preview parser.png" });
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/history?cursor=before"))).toBe(true);
-  expect(screen.queryByRole("button", { name: "Load sources from earlier conversation" })).toBeNull();
+  const panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  expect(await panel.findByRole("button", { name: "Preview parent-early.png" })).toBeTruthy();
+  expect(await panel.findByRole("button", { name: "Preview child-early.png" })).toBeTruthy();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/history?") || url === "/api/sessions/child/view")).toBe(false);
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("view=inventory"))).toHaveLength(4);
 });
 
 
@@ -222,11 +225,11 @@ test("Sources include files from unopened subagents and retain child preview sco
   const panel = screen.getByRole("tabpanel", { name: "Sources" });
   fireEvent.click(await within(panel).findByRole("button", { name: "Preview child.png" }));
   expect(await screen.findByRole("dialog", { name: "Preview of child.png" })).toBeTruthy();
-  expect(fetcher.mock.calls.some(([url]) => String(url) === "/api/sessions/child/sources")).toBe(true);
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === "/api/sessions/child/sources?view=inventory")).toBe(true));
   expect(fetcher.mock.calls.some(([url]) => String(url) === "/api/sessions/child/view")).toBe(false);
 });
 
-test("parent Changes includes unopened child patches and shares the Sources request", async () => {
+test("parent Changes includes unopened child patches while Sources keeps the same child scope", async () => {
   childItems = [
     { id: "child-run", type: "turn", turn_id: "child-turn", diff: "--- a/parser.ts\n+++ b/parser.ts\n@@ -1 +1 @@\n-old\n+child fix\n" },
     { id: "child-report", type: "agentMessage", text: "[Child report](/repo/child-report.md)" },
@@ -264,4 +267,38 @@ test("parent Changes distinguishes managing and child agent runs for the same fi
   fireEvent.click(within(panel).getByRole("combobox", { name: "Run" }));
   fireEvent.click(screen.getByRole("option", { name: /Review parser · Run .*child-turn/ }));
   expect(within(panel).getByRole("table").textContent).toContain("worker fix");
+});
+
+test("Sources remembers layout, grouping and filters when the workspace is reopened", async () => {
+  const selectSources = () => fireEvent.click(within(screen.getByRole("complementary", { name: "Session resources" })).getByRole("button", { name: "Sources" }));
+  const first = await open();
+  selectSources();
+  let panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  fireEvent.click(panel.getByRole("button", { name: "Hive" }));
+  fireEvent.click(panel.getByRole("combobox", { name: "Group by" }));
+  fireEvent.click(screen.getByRole("option", { name: "Agent" }));
+  fireEvent.click(panel.getByRole("combobox", { name: "Source type" }));
+  fireEvent.click(screen.getByRole("option", { name: "Media" }));
+  first.unmount();
+
+  await open();
+  selectSources();
+  panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  expect(panel.getByRole("button", { name: "Hive", pressed: true })).toBeTruthy();
+  expect(panel.getByRole("combobox", { name: "Group by" }).textContent).toContain("Agent");
+  expect(panel.getByRole("combobox", { name: "Source type" }).textContent).toContain("Media");
+});
+
+test("delivery mode stays in sync between the parent and open child chat", async () => {
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Open subagents (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open chat for Review parser" }));
+  const main = within(screen.getByRole("region", { name: "Parent conversation" }));
+  const childChat = within(screen.getByRole("tabpanel", { name: "Review parser" }));
+  const delivery = { name: "Delivery mode" };
+  fireEvent.click(childChat.getByRole("combobox", delivery));
+  fireEvent.click(screen.getByRole("option", { name: "After current work" }));
+  expect(main.getByRole("combobox", delivery).textContent).toContain("After current work");
+  expect(childChat.getByRole("combobox", delivery).textContent).toContain("After current work");
+  expect(localStorage.getItem("delivery-mode")).toBe("queue");
 });

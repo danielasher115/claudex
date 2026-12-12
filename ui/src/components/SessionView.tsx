@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDownToLine, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, ChevronsUpDown, Clock3, FileDiff, GitBranch, Info, Pin, Search, Square, SquareTerminal, X } from "lucide-react";
 import { api, mergeItems, project, searchable, type Child, type Delivery, type Item, type Page, type Session } from "../api";
 import { Transcript } from "./Transcript";
+import { usePreference } from "../preferences";
 import { Subagents } from "./Subagents";
 import { Loading, Status } from "./shared";
 import { AttachmentFeedback, AttachmentList, AttachmentPicker, useAttachments } from "./Attachments";
@@ -37,7 +38,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const [detail, setSession] = useState<Session | null>(summary ?? null);
   const session = detail ? { ...detail, ...summary, messages: detail.messages, active_turn_id: detail.active_turn_id, inherited_context: detail.inherited_context } : summary ?? null;
   const [items, setItems] = useState<Item[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [hasEarlier, setHasEarlier] = useState(false);
   const [loading, setLoading] = useState(true);
   const [earlier, setEarlier] = useState(false);
   const [error, setError] = useState("");
@@ -46,12 +47,11 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const [searchOpen, setSearchOpen] = useState(false);
   const [match, setMatch] = useState(0);
   const deferredFind = useDeferredValue(find.trim().toLowerCase());
-  const [limit, setLimit] = useState(100);
   const [expanded, setExpanded] = useState<boolean | undefined>();
   const [info, setInfo] = useState(false);
   const [reviewRun, setReviewRun] = useState<string | null>(null);
   const [draft, setDraft] = useState(() => localStorage.getItem(`draft:${id}`) ?? "");
-  const [mode, setMode] = useState(() => localStorage.getItem("delivery-mode") === "queue" ? "queue" : "steer");
+  const [mode, setMode] = usePreference("delivery-mode", "steer", ["steer", "queue"]);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
@@ -67,10 +67,11 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const fileInput = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const follow = useRef(true);
-  const loaded = useRef(false);
   const loadedIds = useRef(new Set<string>());
-  const pageSource = useRef<string | null>(null);
-  const height = useRef<number | null>(null);
+  const historyPosition = useRef<Pick<Page, "source" | "next_cursor"> | null>(null);
+  const olderRequest = useRef<AbortController | null>(null);
+  const lastScrollTop = useRef(0);
+  const prependAnchor = useRef<{ node?: HTMLElement; offset: number; heightBelow: number } | null>(null);
   const request = useRef<PendingRequest | null>(pendingRequest(id));
   const controller = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -83,15 +84,24 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     try {
       const data = await api<{ session: Session; history: Page; children?: Child[]; context_usage?: ContextUsage | null }>(`/api/sessions/${id}/view`, undefined, current.signal);
       if (current.signal.aborted) return;
-      const sourceChanged = pageSource.current !== null && pageSource.current !== data.history.source;
+      const sourceChanged = historyPosition.current !== null && historyPosition.current.source !== data.history.source;
       const incomingIds = data.history.items.filter(item => item.type !== "turn").map(item => item.id);
       const gap = loadedIds.current.size > 0 && incomingIds.length > 0 && !incomingIds.some(itemId => loadedIds.current.has(itemId));
       const replace = sourceChanged || gap;
       setSession(data.session); setItems(previous => replace ? data.history.items : mergeItems(previous, data.history.items));
-      if (!loaded.current || replace) { setCursor(data.history.next_cursor); loaded.current = true; }
-      if (replace) { loadedIds.current.clear(); setLimit(100); }
+      if (replace) {
+        olderRequest.current?.abort();
+        olderRequest.current = null;
+        prependAnchor.current = null;
+        setEarlier(false);
+        loadedIds.current.clear();
+      }
+      if (!historyPosition.current || replace) {
+        const { source, next_cursor } = data.history;
+        historyPosition.current = { source, next_cursor };
+        setHasEarlier(Boolean(next_cursor));
+      }
       incomingIds.forEach(itemId => loadedIds.current.add(itemId));
-      pageSource.current = data.history.source;
       setWarning(data.history.warning ?? ""); setError("");
       setChildren(data.children ?? []);
       setContextUsage(data.context_usage ?? null);
@@ -102,7 +112,10 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       if (mounted.current && pendingRefresh.current) { pendingRefresh.current = false; void refresh(); }
     }
   }, [id]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; controller.current?.abort(); }; }, [refresh]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; controller.current?.abort(); olderRequest.current?.abort(); };
+  }, [refresh]);
   useEffect(() => { if (active) void refresh(); }, [active, refresh, summary?.revision, summary?.status, connected]);
   useEffect(() => {
     if (!active || summary?.status !== "active") return;
@@ -131,9 +144,14 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    if (height.current !== null) { element.scrollTop = element.scrollHeight - height.current; height.current = null; }
-    else if (follow.current) element.scrollTop = element.scrollHeight;
-  }, [items, limit, session?.messages]);
+    const anchor = prependAnchor.current;
+    if (anchor) {
+      if (anchor.node && element.contains(anchor.node)) element.scrollTop += anchor.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+      else element.scrollTop = element.scrollHeight - anchor.heightBelow;
+      prependAnchor.current = null;
+    } else if (follow.current) element.scrollTop = element.scrollHeight;
+    lastScrollTop.current = element.scrollTop;
+  }, [items, session?.messages]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!active || !keyboardActive) return;
@@ -144,7 +162,6 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key);
   }, [searchOpen, active, keyboardActive]);
   const matchIds = useMemo(() => new Set(deferredFind ? items.filter(item => searchable(item).includes(deferredFind)).map(item => item.id) : []), [items, deferredFind]);
-  const displayItems = items;
   const navigateMatch = useCallback((index: number) => {
     const matches = scroller.current?.querySelectorAll<HTMLElement>("[data-search-match]");
     if (!matches?.length) return;
@@ -155,18 +172,55 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     matches.forEach((element, i) => element.classList.toggle("search-current", i === next));
   }, []);
   useEffect(() => { if (deferredFind) navigateMatch(0); }, [deferredFind, navigateMatch]);
-  const older = useCallback(async (forcePage = false) => {
-    if (earlier) return;
-    const anchor = () => { if (scroller.current) height.current = scroller.current.scrollHeight - scroller.current.scrollTop; };
-    if (!forcePage && limit < displayItems.length && !deferredFind) { anchor(); setLimit(value => value + 100); return; }
-    if (!cursor) return;
+  const older = useCallback(async () => {
+    const position = historyPosition.current;
+    if (!mounted.current || !position?.next_cursor || olderRequest.current) return;
+    const current = new AbortController();
+    olderRequest.current = current;
     setEarlier(true);
     try {
-      const page = await api<Page>(`/api/sessions/${id}/history?cursor=${encodeURIComponent(cursor)}`);
-      anchor(); setItems(current => mergeItems(current, page.items, true)); setLimit(value => value + page.items.length); setCursor(page.next_cursor); setError("");
+      const page = await api<Page>(`/api/sessions/${id}/history?cursor=${encodeURIComponent(position.next_cursor)}`, undefined, current.signal);
+      if (current.signal.aborted) return;
+      if (page.source !== position.source) {
+        void refresh();
+        return;
+      }
+      const element = scroller.current;
+      if (element) {
+        const viewport = element.getBoundingClientRect();
+        const node = Array.from(element.querySelectorAll<HTMLElement>("[data-item-id], [data-work-turn]")).find(row => {
+          const bounds = row.getBoundingClientRect();
+          return bounds.bottom > viewport.top && bounds.top < viewport.top + element.clientHeight;
+        });
+        prependAnchor.current = {
+          node,
+          offset: node ? node.getBoundingClientRect().top - viewport.top : 0,
+          heightBelow: element.scrollHeight - element.scrollTop,
+        };
+      }
+      const nextCursor = page.next_cursor === position.next_cursor ? null : page.next_cursor;
+      historyPosition.current = { source: page.source, next_cursor: nextCursor };
+      setHasEarlier(Boolean(nextCursor));
+      setItems(previous => mergeItems(previous, page.items, true));
+      setError("");
       page.items.filter(item => item.type !== "turn").forEach(item => loadedIds.current.add(item.id));
-    } catch (e) { setError((e as Error).message); } finally { setEarlier(false); }
-  }, [earlier, limit, displayItems.length, deferredFind, cursor, id]);
+    } catch (e) {
+      if (!current.signal.aborted) setError((e as Error).message);
+    } finally {
+      if (olderRequest.current === current) {
+        olderRequest.current = null;
+        if (!current.signal.aborted) setEarlier(false);
+      }
+    }
+  }, [id, refresh]);
+  const onScroll = (element: HTMLDivElement) => {
+    const { scrollTop: top, scrollHeight, clientHeight } = element;
+    const loadEarlier = hasEarlier && active && !find.trim() && top < lastScrollTop.current && top <= 160 && scrollHeight > clientHeight;
+    lastScrollTop.current = top;
+    follow.current = !loadEarlier && scrollHeight - top - clientHeight < 100;
+    setFollowing(follow.current);
+    if (loadEarlier) void older();
+  };
   const saveRequest = (value: PendingRequest | null) => { request.current = value; if (value) localStorage.setItem(`pending:${id}`, JSON.stringify(value)); else localStorage.removeItem(`pending:${id}`); };
   const deliveryMode = mode === "steer" && session?.status !== "active" ? "queue" : mode;
   const send = async () => {
@@ -214,16 +268,14 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const runs = useMemo(() => runChanges(items, session?.cwd), [items, session?.cwd]);
   const sources = useMemo(() => collectSources(items), [items]);
   const addSources = useCallback(() => fileInput.current?.click(), []);
-  const loadEarlierSources = useCallback(() => { void older(true); }, [older]);
   const resources = useMemo<SessionResources>(() => ({ id, session: detail ?? summary ?? null, children, runs, sources,
-    hasEarlier: Boolean(cursor), loadingEarlier: earlier, loadEarlier: loadEarlierSources, addSources }),
-    [id, detail, summary, children, runs, sources, cursor, earlier, loadEarlierSources, addSources]);
+    hasEarlier, loadingEarlier: earlier, loadEarlier: older, addSources }),
+    [id, detail, summary, children, runs, sources, hasEarlier, earlier, older, addSources]);
   useEffect(() => { onResources?.(resources); }, [onResources, resources]);
   const reviewChanges = (runId?: string) => onReviewChanges ? onReviewChanges(runId) : setReviewRun(runId ?? "");
   const latestChanges = runs.filter(run => run.files.length).at(-1);
   const latestFiles = reviewFiles ?? latestChanges?.files;
   const runEndings = useMemo(() => new Map(runs.filter(run => run.files.length).map(run => [run.lastItemId, run])), [runs]);
-  const visible = deferredFind ? displayItems : displayItems.slice(-limit);
   const pending = session?.messages?.filter(m => !["delivered", "cancelled"].includes(m.status)) ?? [];
   const jump = () => { follow.current = true; setFollowing(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); };
   return <>
@@ -231,15 +283,15 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     {reviewRun !== null && <Suspense fallback={<Loading label="Opening changes" />}><Changes runs={runs} initialRun={reviewRun} close={() => setReviewRun(null)} /></Suspense>}
     {info && session && <Suspense fallback={<Loading label="Opening session details" />}><SessionDetails key={id} session={session} close={() => setInfo(false)} /></Suspense>}
     {searchOpen && <div className="conversation-search"><Search className="size-3.5 text-faint" /><input ref={search} aria-label="Find in conversation" placeholder="Find in loaded conversation..." value={find} onChange={e => setFind(e.target.value)} onKeyDown={e => { if (e.key === "Enter") navigateMatch(match + (e.shiftKey ? -1 : 1)); }} className="min-w-0 flex-1 bg-transparent text-xs outline-none" /><span className="whitespace-nowrap text-[11px] text-faint">{deferredFind ? matchIds.size ? `${Math.min(match + 1, matchIds.size)} / ${matchIds.size}` : "No matches" : ""}</span><button className="icon-button" aria-label="Previous match" disabled={!matchIds.size} onClick={() => navigateMatch(match - 1)}><ChevronUp className="size-3.5" /></button><button className="icon-button" aria-label="Next match" disabled={!matchIds.size} onClick={() => navigateMatch(match + 1)}><ChevronDown className="size-3.5" /></button><button className="icon-button" aria-label="Close conversation search" onClick={() => { setSearchOpen(false); setFind(""); }}><X className="size-3.5" /></button></div>}
-    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); } }} onScroll={() => { const el = scroller.current!; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; setFollowing(follow.current); }} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); } }} onScroll={event => onScroll(event.currentTarget)} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="conversation-column pb-8 pt-3">
         {(session?.parent_id || launchChild) && <div className="mb-3 flex items-center justify-between gap-3 text-[11px] text-faint">{session?.parent_id ? <button className="flex items-center gap-1.5 hover:text-ink" onClick={() => select?.(session.parent_id!)}><GitBranch className="size-3.5" />Back to parent</button> : <span />}{launchChild && <button className="flex items-center gap-1.5 hover:text-ink" onClick={launchChild}><GitBranch className="size-3.5" />Launch subagent</button>}</div>}
         {!onResources && <Subagents id={id} agents={children} select={select} />}
-        {(cursor || limit < displayItems.length) && <button disabled={earlier} className="earlier-button" onClick={() => void older()}>{earlier ? <Loading label="Loading earlier turns" /> : <><Clock3 className="size-3.5" />{limit < displayItems.length && !deferredFind ? `Show earlier steps (${displayItems.length - limit})` : "Load earlier conversation"}<ChevronUp className="size-3.5" /></>}</button>}
+        {hasEarlier && <button disabled={earlier} className="earlier-button" onClick={() => void older()}>{earlier ? <Loading label="Loading earlier turns" /> : <><Clock3 className="size-3.5" />Load earlier conversation<ChevronUp className="size-3.5" /></>}</button>}
         {(error || warning) && <div className="notice my-3"><Info className="size-4 shrink-0" /><p className="text-xs">{error || warning}</p>{error && <button className="ml-auto text-xs underline" onClick={() => void refresh()}>Retry</button>}</div>}
         {loading && <div className="space-y-5 py-8"><div className="skeleton ml-auto h-20 w-3/4 rounded-2xl" /><div className="space-y-2"><div className="skeleton h-3 w-1/3 rounded" /><div className="skeleton h-3 w-full rounded" /><div className="skeleton h-3 w-5/6 rounded" /></div></div>}
         {!loading && !items.length && !error && <div className="py-14 text-center"><MessageEmpty /><h2 className="mt-4 text-sm font-medium">This conversation is ready</h2><p className="mt-2 text-xs text-faint">Send a message below to continue with Codex.</p></div>}
-        <Transcript agents={children} items={visible} metadata={items} expanded={expanded} matchedIds={matchIds} select={select} session={session} after={item => { const changes = runEndings.get(item.id); return changes ? <button type="button" className="run-changes-summary" aria-label={`Review changes for ${changes.prompt || "run"}`} onClick={() => reviewChanges(changes.id)}><FileDiff className="size-4 shrink-0 text-faint" /><span className="text-xs font-medium">{changes.files.length} file{changes.files.length === 1 ? "" : "s"} changed</span><ChangeCounts files={changes.files} /><span className="ml-auto text-xs text-faint">Review<ChevronRight className="ml-1 inline size-3.5" /></span></button> : null; }} />
+        <Transcript agents={children} items={items} expanded={expanded} matchedIds={matchIds} select={select} session={session} after={item => { const changes = runEndings.get(item.id); return changes ? <button type="button" className="run-changes-summary" aria-label={`Review changes for ${changes.prompt || "run"}`} onClick={() => reviewChanges(changes.id)}><FileDiff className="size-4 shrink-0 text-faint" /><span className="text-xs font-medium">{changes.files.length} file{changes.files.length === 1 ? "" : "s"} changed</span><ChangeCounts files={changes.files} /><span className="ml-auto text-xs text-faint">Review<ChevronRight className="ml-1 inline size-3.5" /></span></button> : null; }} />
       </div>
     </div>{!following && <button className="jump-latest" onClick={jump}><ArrowDownToLine className="size-3.5" />Jump to latest</button>}</div>
     <div className="composer-area"><div className="conversation-column">
@@ -258,7 +310,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
         {session?.status === "active" && !draft.trim() && !attachments.files.length ? <button aria-label="Stop agent from composer" title="Stop this agent" disabled={stopping} onClick={() => void stop()} className="send-button"><Square className="size-3 fill-current" /></button> : <button aria-label={deliveryMode === "steer" ? "Steer Codex" : "Queue message"} title={canSend ? "Send (Enter)" : deliveryMode === "steer" ? "Waiting for the active turn" : "This session is not connected"} disabled={!canSend || (!draft.trim() && !attachments.files.length) || sending || attachments.uploading > 0} onClick={() => void send()} className="send-button">{sending ? <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" /> : <ArrowUp className="size-4" />}</button>}
       </div>
       </div>
-      <div className="mt-2 flex items-center gap-2"><ContextWindow usage={contextUsage} /><Select label="Delivery mode" value={mode} onChange={value => { setMode(value); localStorage.setItem("delivery-mode", value); setSendError(""); }} className="!border-transparent !bg-transparent !py-1 !text-[11px]" options={[{ value: "steer", label: "Steer now" }, { value: "queue", label: "After current work" }]} /><p className="min-w-0 flex-1 text-center text-[11px] text-faint">Enter sends · Shift + Enter adds a new line</p><span className="hidden shrink-0 text-[10px] text-faint sm:inline">Draft saved</span></div>
+      <div className="mt-2 flex items-center gap-2"><ContextWindow usage={contextUsage} /><Select label="Delivery mode" value={mode} onChange={value => { setMode(value); setSendError(""); }} className="!border-transparent !bg-transparent !py-1 !text-[11px]" options={[{ value: "steer", label: "Steer now" }, { value: "queue", label: "After current work" }]} /><p className="min-w-0 flex-1 text-center text-[11px] text-faint">Enter sends · Shift + Enter adds a new line</p><span className="hidden shrink-0 text-[10px] text-faint sm:inline">Draft saved</span></div>
     </div></div>
   </>;
 }

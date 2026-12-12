@@ -21,7 +21,7 @@ from .context_usage import ContextUsage
 from .account_usage import AccountUsageError
 
 
-def source_items(items):
+def source_items(items, *, include_changes=True):
     """Keep source and change evidence without returning commands, reasoning, or raw tool payloads."""
     def citations(values):
         result = []
@@ -53,6 +53,8 @@ def source_items(items):
     for item in items:
         record = item.get("record", item)
         kind = record.get("type")
+        if not include_changes and kind in ("turn", "fileChange"):
+            continue
         public = kind in ("userMessage", "agentMessage", "plan") or kind == "message" and record.get("role") in ("user", "assistant")
         source = {"id": item["id"], "type": kind}
         if isinstance(item.get("turn_id"), str):
@@ -168,8 +170,9 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
             if path.endswith("/history"):
                 return JSONResponse(await service.page(session_id, request.query_params.get("cursor")))
             if path.endswith("/sources"):
-                page = await service.page(session_id, request.query_params.get("cursor"), compact=True)
-                return JSONResponse({**page, "items": source_items(page["items"])})
+                inventory = request.query_params.get("view") == "inventory"
+                page = await service.page(session_id, request.query_params.get("cursor"), compact=True, inventory=inventory)
+                return JSONResponse({**page, "items": source_items(page["items"], include_changes=not inventory)})
             if path.endswith("/view"):
                 history = await service.page(session_id, compact=True)
                 session = await service.session(session_id)

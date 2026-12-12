@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
 import type { Child, Item, Session } from "../api";
 import { SessionView } from "./SessionView";
 
@@ -8,20 +8,22 @@ let session: Session;
 let items: Item[];
 let children: Child[];
 let contextUsage: unknown;
-let request: ReturnType<typeof vi.fn>;
+let cursor: string | null;
+let source: string;
+let request: Mock<(url: string, init?: RequestInit) => Promise<Response>>;
 const response = (data: unknown) => new Response(JSON.stringify(data), { status: 200 });
 const props = { id: "a", onChange: vi.fn(), pinned: false, togglePin: vi.fn() };
 
 beforeEach(() => {
   localStorage.clear();
   session = { id: "a", title: "Composer controls", preview: "", cwd: "/repo", model: "codex", source: "codex", origin: "codex", status: "idle", flags: [], created_at: 1, updated_at: 1, archived: false, can_send: true, reason: null, messages: [] };
-  items = []; children = []; contextUsage = null;
+  items = []; children = []; contextUsage = null; cursor = null; source = "codex";
   HTMLElement.prototype.showPopover = vi.fn();
   HTMLElement.prototype.hidePopover = vi.fn();
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
   request = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/view")) return response({ session, history: { items, next_cursor: null, source: "codex", warning: null }, children, context_usage: contextUsage });
+    if (url.endsWith("/view")) return response({ session, history: { items, next_cursor: cursor, source, warning: null }, children, context_usage: contextUsage });
     if (init?.method === "POST") return response({ id: "sent", text: "Continue", mode: JSON.parse(String(init.body)).mode, status: "queued", created_at: 1 });
     return response({ status: "available", processes: [] });
   });
@@ -45,7 +47,7 @@ test("steer is the default and idle sends still start the next turn", async () =
   fireEvent.change(screen.getByRole("textbox", { name: "Message Codex" }), { target: { value: "Continue" } });
   fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Codex" }), { key: "Enter" });
   await waitFor(() => expect(request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
-  const body = JSON.parse(String(request.mock.calls.find(([, init]) => init?.method === "POST")![1].body));
+  const body = JSON.parse(String(request.mock.calls.find(([, init]) => init?.method === "POST")![1]?.body));
   expect(body.mode).toBe("queue"); expect(body.expected_turn_id).toBeFalsy();
 });
 
@@ -65,7 +67,7 @@ test("active default steering targets the current turn", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "Message Codex" }), { target: { value: "Continue" } });
   fireEvent.click(screen.getByRole("button", { name: "Steer Codex" }));
   await waitFor(() => expect(request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
-  const body = JSON.parse(String(request.mock.calls.find(([, init]) => init?.method === "POST")![1].body));
+  const body = JSON.parse(String(request.mock.calls.find(([, init]) => init?.method === "POST")![1]?.body));
   expect(body).toMatchObject({ mode: "steer", expected_turn_id: "turn-now" });
 });
 
@@ -155,6 +157,87 @@ test("inspecting a tool prevents incoming updates from snapping the conversation
   view.rerender(<SessionView {...props} summary={{ ...session, revision: "two" }} />);
   await screen.findByText("A later update");
   expect(scroller.scrollTop).toBe(800);
+});
+
+test("new activity keeps previously loaded prompts in the transcript", async () => {
+  items = [{ id: "prompt", type: "userMessage", text: "Original prompt" }];
+  const view = render(<SessionView {...props} summary={{ ...session, revision: "one" }} />);
+  await screen.findByText("Original prompt");
+  items = [
+    ...items,
+    ...Array.from({ length: 100 }, (_, index) => ({ id: `command-${index}`, type: "commandExecution", status: "completed" })),
+    { id: "latest", type: "agentMessage", text: "Latest response" },
+  ];
+  view.rerender(<SessionView {...props} summary={{ ...session, revision: "two" }} />);
+  await screen.findByText("Latest response");
+  expect(screen.getByText("Original prompt")).toBeTruthy();
+});
+
+test("scrolling up pages earlier history once and keeps the current line in view", async () => {
+  items = [{ id: "current", type: "userMessage", text: "Current prompt" }];
+  cursor = "before/current";
+  let resolvePage!: (page: Response) => void;
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url: string, init?: RequestInit) => url.includes("/history?")
+    ? new Promise<Response>(resolve => { resolvePage = resolve; })
+    : fetchView(url, init));
+  const historyRequests = () => request.mock.calls.filter(([url]) => url.includes("/history?"));
+  const view = render(<SessionView {...props} summary={{ ...session, revision: "one" }} />);
+  const prompt = (await screen.findByText("Current prompt")).closest("article")!;
+  const scroller = view.container.querySelector<HTMLElement>(".session-scroll")!;
+  const includesOlder = () => Boolean(view.container.querySelector('[data-item-id="old"]'));
+  Object.defineProperties(scroller, {
+    clientHeight: { value: 500 },
+    scrollHeight: { get: () => includesOlder() ? 2500 : 1500 },
+  });
+  vi.spyOn(prompt, "getBoundingClientRect").mockImplementation(() => {
+    const top = 180 + (includesOlder() ? 600 : 0) - scroller.scrollTop;
+    return { top, bottom: top + 100 } as DOMRect;
+  });
+  scroller.scrollTop = 1000;
+  fireEvent.scroll(scroller);
+  expect(historyRequests()).toHaveLength(0);
+
+  scroller.scrollTop = 60;
+  fireEvent.scroll(scroller);
+  expect(historyRequests().map(([url]) => url)).toEqual(["/api/sessions/a/history?cursor=before%2Fcurrent"]);
+  scroller.scrollTop = 45;
+  fireEvent.scroll(scroller);
+  items = [...items, { id: "stream", type: "agentMessage", text: "An incoming update" }];
+  view.rerender(<SessionView {...props} summary={{ ...session, revision: "two" }} />);
+  await screen.findByText("An incoming update");
+  expect(historyRequests()).toHaveLength(1);
+  const before = prompt.getBoundingClientRect().top;
+
+  resolvePage(response({ items: [{ id: "old", type: "agentMessage", text: "Earlier turn" }], next_cursor: "before/older", source, warning: null }));
+  await screen.findByText("Earlier turn");
+  expect(scroller.scrollTop).toBe(645);
+  expect(prompt.getBoundingClientRect().top).toBe(before);
+  fireEvent.scroll(scroller);
+  expect(historyRequests()).toHaveLength(1);
+});
+
+test("an in-flight older page is discarded when the transcript source changes", async () => {
+  items = [{ id: "current", type: "userMessage", text: "Codex prompt" }];
+  cursor = "old-cursor";
+  let resolvePage!: (page: Response) => void;
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url: string, init?: RequestInit) => url.includes("/history?")
+    ? new Promise<Response>(resolve => { resolvePage = resolve; })
+    : fetchView(url, init));
+  const view = render(<SessionView {...props} summary={{ ...session, revision: "one" }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load earlier conversation" }));
+  const signal = request.mock.calls.find(([url]) => url.includes("/history?"))![1]?.signal;
+
+  items = [{ id: "recorded", type: "userMessage", text: "Recorded prompt" }];
+  source = "recorded";
+  cursor = null;
+  view.rerender(<SessionView {...props} summary={{ ...session, revision: "two" }} />);
+  await screen.findByText("Recorded prompt");
+  expect(signal?.aborted).toBe(true);
+  await act(async () => resolvePage(response({ items: [{ id: "stale", type: "userMessage", text: "Stale page" }], next_cursor: "stale", source: "codex", warning: null })));
+  expect(screen.queryByText("Stale page")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Load earlier conversation" })).toBeNull();
 });
 
 

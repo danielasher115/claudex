@@ -1,7 +1,9 @@
 import json
 import sqlite3
 import re
+from collections import deque
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 
@@ -31,11 +33,28 @@ class History:
             raise KeyError("Session not found")
         return row
 
-    def records(self, row):
+    def rollout(self, row):
         path = Path(row.get("rollout_path") or "").resolve()
-        if not any(path.is_relative_to((self.home / d).resolve()) for d in ["sessions", "archived_sessions"]):
-            return []
-        if not path.is_file():
+        if any(path.is_relative_to((self.home / directory).resolve()) for directory in ("sessions", "archived_sessions")) and path.is_file():
+            return path
+        return None
+
+    @staticmethod
+    def read_records(stream):
+        while line := stream.readline():
+            if not line.endswith(b"\n"):
+                stream.seek(-len(line), 1)
+                break
+            try:
+                record = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(record, dict):
+                yield record
+
+    def records(self, row):
+        path = self.rollout(row)
+        if path is None:
             return []
         stat = path.stat()
         key = str(path)
@@ -48,16 +67,8 @@ class History:
         offset = cached[2] if append else 0
         with path.open("rb") as stream:
             stream.seek(offset)
-            while line := stream.readline():
-                if not line.endswith(b"\n"):
-                    break
-                offset = stream.tell()
-                try:
-                    record = json.loads(line)
-                    if isinstance(record, dict):
-                        records.append(record)
-                except (ValueError, UnicodeError):
-                    continue
+            records.extend(self.read_records(stream))
+            offset = stream.tell()
         self.cache[key] = (signature, records, offset)
         return records
 
@@ -83,14 +94,25 @@ class History:
                 active = False
         return active
 
-    def page(self, row, before=None, limit=40):
+    def page(self, row, before=None, limit=40, *, cache=True):
         if row.get("history_mode") == "paginated":
             raise ValueError("Connect to the Codex daemon to read this session's paginated history.")
-        records = [r for r in self.records(row) if r.get("type") in ("response_item", "compacted")]
-        end = min(int(before), len(records)) if before is not None else len(records)
-        start = max(0, end - limit)
+        item_types = ("response_item", "compacted")
+        if cache:
+            records = [record for record in self.records(row) if record.get("type") in item_types]
+            end = min(int(before), len(records)) if before is not None else len(records)
+            start = max(0, end - limit)
+            entries = enumerate(records[start:end], start)
+        else:
+            entries = deque(maxlen=limit)
+            end = max(0, int(before)) if before is not None else None
+            if (path := self.rollout(row)) is not None:
+                with path.open("rb") as stream:
+                    records = (record for record in self.read_records(stream) if record.get("type") in item_types)
+                    entries.extend(enumerate(islice(records, end)))
+            start = entries[0][0] if entries else 0
         items = []
-        for i, record in enumerate(records[start:end], start):
+        for i, record in entries:
             payload = record.get("payload", {})
             if payload.get("role") in ("developer", "system"):
                 continue

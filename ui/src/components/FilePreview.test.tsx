@@ -57,34 +57,61 @@ test("Markdown section links scroll within the preview instead of opening anothe
   } finally { HTMLElement.prototype.scrollIntoView = original; }
 });
 
-test("images open at fit, let users zoom and reset, and link to the original in a new tab", () => {
-  const image = { ...file, id: "screenshot", name: "screenshot.png", kind: "image", mime: "image/png", content_url: "/api/artifacts/screenshot/content" };
-  render(<FilePreview file={image} close={vi.fn()} />);
-  const element = screen.getByRole("img", { name: image.name });
+const screenshot = { ...file, id: "screenshot", name: "screenshot.png", kind: "image", mime: "image/png", content_url: "/api/artifacts/screenshot/content" };
+
+test("the magnifier toggles fit and actual size, and a drag pans without toggling", () => {
+  render(<FilePreview file={screenshot} close={vi.fn()} />);
+  const viewport = screen.getByRole("region", { name: "Image preview" });
+  const element = screen.getByRole("img", { name: screenshot.name });
   Object.defineProperties(element, { naturalWidth: { value: 1800 }, naturalHeight: { value: 900 } });
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 900 }, clientHeight: { value: 450 },
+    scrollWidth: { value: 1800 }, scrollHeight: { value: 900 },
+  });
+  vi.spyOn(viewport.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
   fireEvent.load(element);
 
-  const viewport = screen.getByRole("region", { name: "Image preview" });
-  const zoomIn = screen.getByRole("button", { name: "Zoom in" });
-  const zoomOut = screen.getByRole("button", { name: "Zoom out" });
-  const fit = screen.getByRole("button", { name: "Fit image to window" });
+  const zoom = screen.getByRole("button", { name: "View image at actual size" });
+  vi.spyOn(zoom, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
   expect(viewport.style.getPropertyValue("--media-width")).toBe("1800px");
   expect(viewport.style.getPropertyValue("--media-ratio")).toBe("2");
-  expect(fit.textContent).toBe("Fit");
-  fireEvent.click(zoomIn);
-  fireEvent.click(zoomIn);
-  expect(fit.textContent).toBe("150%");
-  expect(viewport.tabIndex).toBe(0);
-  fireEvent.click(zoomOut);
-  expect(fit.textContent).toBe("125%");
-  fireEvent.click(fit);
-  expect(viewport.style.getPropertyValue("--media-zoom")).toBe("1");
+  fireEvent.click(zoom, { detail: 1, clientX: 600, clientY: 150 });
+  const fit = screen.getByRole("button", { name: "Fit image to window" });
+  expect(fit.hasAttribute("data-actual-size")).toBe(true);
+  expect(viewport.scrollLeft).toBe(750);
+  expect(viewport.scrollTop).toBe(75);
 
+  fireEvent.pointerDown(fit, { pointerId: 1, pointerType: "mouse", button: 0, clientX: 300, clientY: 100 });
+  fireEvent.pointerMove(fit, { pointerId: 1, pointerType: "mouse", clientX: 220, clientY: 70 });
+  expect(fit.hasAttribute("data-dragging")).toBe(true);
+  expect(viewport.scrollLeft).toBe(830);
+  expect(viewport.scrollTop).toBe(105);
+  fireEvent.pointerUp(fit, { pointerId: 1, pointerType: "mouse" });
+  fireEvent.click(fit, { detail: 1 });
+  expect(fit.hasAttribute("data-actual-size")).toBe(true);
+  expect(fit.hasAttribute("data-dragging")).toBe(false);
+
+  fireEvent.click(fit, { detail: 0 });
+  expect(screen.getByRole("button", { name: "View image at actual size" })).toBe(fit);
+  expect(viewport.scrollTop).toBe(0);
+  expect(viewport.scrollLeft).toBe(0);
+});
+
+test("an image that already fits opens at its natural size and can open in a new tab", () => {
+  render(<FilePreview file={screenshot} close={vi.fn()} />);
+  const viewport = screen.getByRole("region", { name: "Image preview" });
+  const element = screen.getByRole("img", { name: screenshot.name });
+  Object.defineProperties(element, { naturalWidth: { value: 120 }, naturalHeight: { value: 70 } });
+  vi.spyOn(viewport.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 280, 70));
+  fireEvent.load(element);
+
+  expect(screen.queryByRole("button", { name: "View image at actual size" })).toBeNull();
+  expect((element.parentElement as HTMLButtonElement).disabled).toBe(true);
   const open = screen.getByRole("link", { name: "Open image in new tab" });
-  expect(open.getAttribute("href")).toBe(image.content_url);
+  expect(open.getAttribute("href")).toBe(screenshot.content_url);
   expect(open.getAttribute("target")).toBe("_blank");
   expect(open.getAttribute("rel")).toBe("noopener");
-  expect(screen.getByRole("link", { name: "Download" }).getAttribute("download")).toBe(image.name);
+  expect(screen.getByRole("link", { name: "Download" }).getAttribute("download")).toBe(screenshot.name);
   expect(fetch).not.toHaveBeenCalled();
 });
 

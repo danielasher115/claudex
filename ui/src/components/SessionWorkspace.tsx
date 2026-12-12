@@ -8,6 +8,8 @@ import { Loading, Status } from "./shared";
 import { SessionView, type SessionResources, type SessionViewProps } from "./SessionView";
 import { useDropdownPosition } from "./dropdown";
 import { useFamilyResources, type FamilySource } from "../useFamilyResources";
+import { useSourceInventory } from "../useSourceInventory";
+import { usePreference } from "../preferences";
 import { FAMILY_CHANGES_ID, familyRunId, type ChangedFile } from "../changes";
 
 const Changes = lazy(() => import("./Changes").then(module => ({ default: module.Changes })));
@@ -22,12 +24,23 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
   const [resources, setResources] = useState<Record<string, SessionResources>>({});
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [rail, setRail] = useState(() => window.innerWidth >= 1200);
+  const [railPreference, setRail] = usePreference("workspace-resource-card", "auto", ["auto", "open", "closed"]);
+  const rail = railPreference === "open" || railPreference === "auto" && window.innerWidth >= 1200;
   const [menu, setMenu] = useState(false);
   const [contextMenu, setContextMenu] = useState<string | null>(null);
   const [dragged, setDragged] = useState<string | null>(null);
   const [maximized, setMaximized] = useState(false);
-  const [split, setSplit] = useState(50);
+  const [splitPreference, setSplitPreference] = usePreference<string>("workspace-split", "50");
+  const [dragSplit, setDragSplit] = useState<number | null>(null);
+  const dragWidth = useRef<number | null>(null);
+  const split = dragSplit ?? Math.max(30, Math.min(70, Number(splitPreference) || 50));
+  const setSplit = (width: number) => setSplitPreference(String(width));
+  const finishResize = () => {
+    if (dragWidth.current !== null) setSplit(dragWidth.current);
+    dragWidth.current = null;
+    setDragSplit(null);
+    document.body.classList.remove("resizing");
+  };
   const [focus, setFocus] = useState<"main" | "dock">("main");
   const [preview, setPreview] = useState<{ source: FamilySource; sessionId: string } | null>(null);
   const layout = useRef<HTMLDivElement>(null);
@@ -51,8 +64,9 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
   }, [menu, contextMenu]);
   const root = resources[props.id];
   const active = tabs.find(tab => tab.key === selected);
+  const inventory = useSourceInventory(active?.kind === "sources" ? active.sessionId : undefined, root?.children ?? [], sessions);
   const family = useFamilyResources({ rootId: props.id, children: root?.children ?? [], sessions, known: resources,
-    enabled: Boolean(!active && rail || active?.kind === "sources" || active?.kind === "changes") });
+    enabled: Boolean(!active && rail || active?.kind === "changes" || active?.kind === "sources" && !inventory.loading) });
   const agentIds = [...new Set(tabs.map(tab => tab.sessionId).filter(id => id !== props.id))];
   const accept = useCallback((value: SessionResources) => setResources(current => current[value.id] === value ? current : { ...current, [value.id]: value }), []);
   const open = (kind: Tab["kind"], sessionId = props.id, runId?: string) => {
@@ -131,7 +145,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
     event.preventDefault(); setSelected(tabs[next].key);
     event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   };
-  const toggleResources = () => { if (active) { setSelected(null); setMaximized(false); setRail(true); } else setRail(value => !value); };
+  const toggleResources = () => { if (active) { setSelected(null); setMaximized(false); setRail("open"); } else setRail(rail ? "closed" : "open"); };
   return <div ref={layout} className={`session-workspace ${active ? "workspace-split" : ""} ${maximized ? "workspace-maximized" : ""} ${rail ? "workspace-rail-open" : ""}`} style={{ "--workspace-split": `${split}%` } as CSSProperties}>
     <section className="workspace-main" aria-label="Parent conversation" onFocusCapture={() => setFocus("main")} onPointerDownCapture={() => setFocus("main")}>
       <div className="workspace-conversation" data-session-pane={props.id}>
@@ -145,9 +159,15 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
     {active && <>
       <div role="separator" tabIndex={0} aria-label="Conversation panel width" aria-orientation="vertical" aria-valuemin={30} aria-valuemax={70} aria-valuenow={split} className="workspace-divider"
         onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); document.body.classList.add("resizing"); }}
-        onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId) && layout.current) { const rect = layout.current.getBoundingClientRect(); setSplit(Math.max(30, Math.min(70, (event.clientX - rect.left) / rect.width * 100))); } }}
-        onPointerUp={event => { event.currentTarget.releasePointerCapture(event.pointerId); document.body.classList.remove("resizing"); }}
-        onLostPointerCapture={() => document.body.classList.remove("resizing")} onDoubleClick={() => setSplit(50)}
+        onPointerMove={event => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId) || !layout.current) return;
+          const rect = layout.current.getBoundingClientRect();
+          if (!rect.width) return;
+          dragWidth.current = Math.max(30, Math.min(70, (event.clientX - rect.left) / rect.width * 100));
+          setDragSplit(dragWidth.current);
+        }}
+        onPointerUp={event => { finishResize(); event.currentTarget.releasePointerCapture(event.pointerId); }}
+        onLostPointerCapture={finishResize} onDoubleClick={() => setSplit(50)}
         onKeyDown={event => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); setSplit(event.key === "Home" ? 30 : event.key === "End" ? 70 : Math.max(30, Math.min(70, split + (event.key === "ArrowLeft" ? -2 : 2)))); } }} />
       <aside className="workspace-dock" aria-label="Session tabs" onFocusCapture={() => setFocus("dock")} onPointerDownCapture={() => setFocus("dock")}>
         <div className="workspace-tabbar">
@@ -174,7 +194,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
         </div>)}
         {tabs.filter(tab => tab.kind !== "agent").map(tab => <div key={tab.key} id={`panel-${tab.key}`} role="tabpanel" aria-labelledby={`tab-${tab.key}`} hidden={selected !== tab.key} className="workspace-tabpanel">
           {tab.kind === "agents" ? <AgentsPanel id={tab.sessionId} resources={resources[tab.sessionId]} sessions={sessions} select={openAgent} />
-            : tab.kind === "sources" ? <SourcesPanel resources={resources[tab.sessionId]} family={family} agents={root?.children ?? []} sessionId={tab.sessionId} addSources={() => attachSources(tab.sessionId)} preview={source => setPreview({ source, sessionId: source.sessionId })} />
+            : tab.kind === "sources" ? <SourcesPanel resources={resources[tab.sessionId]} family={family} inventory={inventory} agents={root?.children ?? []} sessionId={tab.sessionId} addSources={() => attachSources(tab.sessionId)} preview={source => setPreview({ source, sessionId: source.sessionId })} />
               : <Suspense fallback={<div className="p-5"><Loading label="Opening changes" /></div>}><Changes key={tab.runId ?? "latest"} embedded runs={tab.sessionId === props.id ? family.runs : resources[tab.sessionId]?.runs ?? []} initialRun={tab.runId ?? (tab.sessionId === props.id ? FAMILY_CHANGES_ID : undefined)} close={() => closeTab(tab.key)} />{tab.sessionId === props.id && <div className="border-t border-line px-5 py-2 text-xs text-faint">{family.loading && <Loading label="Loading subagent changes" />}{family.error && <p role="status">Some subagent changes could not be loaded: {family.error}<button type="button" className="ml-2 underline" onClick={family.retry}>Retry</button></p>}{family.hasEarlier && <button type="button" disabled={family.loading} onClick={family.loadEarlier}>Load earlier subagent changes</button>}{root?.hasEarlier && <button type="button" className="ml-3" disabled={root.loadingEarlier} onClick={root.loadEarlier}>Load earlier managing agent changes</button>}</div>}</Suspense>}
         </div>)}
       </aside>
@@ -269,10 +289,10 @@ function SourceRow({ entry, preview, view }: { entry: ReturnType<typeof sourceEn
   </div>;
 }
 
-function SourcesPanel({ resources, family, agents, sessionId, addSources, preview }: { resources?: SessionResources; family: ReturnType<typeof useFamilyResources>; agents: Child[]; sessionId: string; addSources: () => void; preview: (source: FamilySource) => void }) {
-  const [view, setView] = useState<"list" | "hive">("list");
-  const [groupBy, setGroupBy] = useState("None");
-  const [filter, setFilter] = useState("All types");
+function SourcesPanel({ resources, family, inventory, agents, sessionId, addSources, preview }: { resources?: SessionResources; family: ReturnType<typeof useFamilyResources>; inventory: ReturnType<typeof useSourceInventory>; agents: Child[]; sessionId: string; addSources: () => void; preview: (source: FamilySource) => void }) {
+  const [view, setView] = usePreference("sources-view", "list", ["list", "hive"]);
+  const [groupBy, setGroupBy] = usePreference("sources-group", "None", sourceGroupOptions.map(option => option.value));
+  const [filter, setFilter] = usePreference("sources-type", "All types", sourceTypeOptions.map(option => option.value));
   const ids = new Set([sessionId]);
   for (const agent of agents) {
     let parent = agent.parent_id;
@@ -283,7 +303,9 @@ function SourcesPanel({ resources, family, agents, sessionId, addSources, previe
     }
   }
 
-  const sources = family.sources.filter(source => ids.has(source.sessionId)).map(sourceEntry);
+  const merged = new Map(family.sources.filter(source => ids.has(source.sessionId)).map(source => [source.id, source]));
+  for (const source of inventory.sources) if (ids.has(source.sessionId) && !merged.has(source.id)) merged.set(source.id, source);
+  const sources = [...merged.values()].map(sourceEntry);
   const filtered = sources.filter(entry => filter === "All types" || entry.typeLabel === filter);
   const groups = new Map<string, { label?: string; entries: typeof filtered }>();
   for (const entry of filtered) {
@@ -318,11 +340,9 @@ function SourcesPanel({ resources, family, agents, sessionId, addSources, previe
         {group.entries.map(entry => <SourceRow key={entry.source.id} entry={entry} preview={preview} view={view} />)}
       </div>
     </section>)}
-    {!filtered.length && !family.loading && <p className="workspace-empty">{sources.length ? "No sources match this type." : "Screenshots, files, and links from the conversation will appear here."}</p>}
-    {family.loading && <div className="py-3"><Loading label="Loading subagent sources" /></div>}
-    {family.error && <div role="status" className="py-3 text-xs text-removed-ink">Some subagent sources could not be loaded: {family.error}<button type="button" className="ml-2 underline" onClick={family.retry}>Retry</button></div>}
-    {family.hasEarlier && <button type="button" className="workspace-load-more" disabled={family.loading} onClick={family.loadEarlier}>Load earlier subagent sources</button>}
-    {resources?.hasEarlier && <button type="button" className="workspace-load-more" disabled={resources.loadingEarlier} onClick={resources.loadEarlier}>{resources.loadingEarlier ? "Loading earlier sources..." : "Load sources from earlier conversation"}</button>}
+    {!filtered.length && !inventory.loading && !inventory.error && <p className="workspace-empty">{sources.length ? "No sources match this type." : "Screenshots, files, and links from the conversation will appear here."}</p>}
+    {inventory.loading && <div className="py-3"><Loading label="Finding earlier sources" /></div>}
+    {inventory.error && <div role="status" className="py-3 text-xs text-removed-ink">Some earlier sources could not be loaded. {inventory.error}<button type="button" className="ml-2 underline" onClick={inventory.retry}>Retry</button></div>}
   </div>;
 }
 

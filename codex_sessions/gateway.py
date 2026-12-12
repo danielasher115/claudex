@@ -255,14 +255,14 @@ class Gateway:
             session["inherited_context"] = context_report(json.loads(agent["request_json"]))
         return session
 
-    async def item_turns(self, session_id, cursor):
+    async def item_turns(self, session_id, cursor, *, include_metadata=True):
         params = {"threadId": session_id, "limit": 60, "sortDirection": "desc"}
         if cursor:
             params["cursor"] = cursor.removeprefix("items:")
         result = await self.rpc.call("thread/items/list", params)
         wanted = {entry["turnId"] for entry in result.get("data", [])}
         metadata, next_turn = {}, None
-        while wanted - metadata.keys():
+        while include_metadata and wanted - metadata.keys():
             page = await self.rpc.call("thread/turns/list", {"threadId": session_id, "itemsView": "notLoaded", "limit": 100, "sortDirection": "desc", "cursor": next_turn})
             metadata.update({turn["id"]: turn for turn in page.get("data", [])})
             next_turn = page.get("nextCursor")
@@ -280,11 +280,12 @@ class Gateway:
             turns[turn_id]["items"].append(item)
         return {"data": list(reversed(list(turns.values()))), "nextCursor": "items:" + result["nextCursor"] if result.get("nextCursor") else None}
 
-    async def page(self, session_id, cursor=None, *, compact=False):
+    async def page(self, session_id, cursor=None, *, compact=False, inventory=False):
         async with self.page_locks[session_id]:
-            return await self._page(session_id, cursor, compact=compact or bool(cursor and cursor.startswith("items:")))
+            return await self._page(session_id, cursor, compact=compact or inventory or bool(cursor and cursor.startswith("items:")),
+                                    inventory=inventory)
 
-    async def _page(self, session_id, cursor=None, *, compact=False):
+    async def _page(self, session_id, cursor=None, *, compact=False, inventory=False):
         snapshot = await self.sessions()
         session = next((s for s in snapshot["sessions"] if s["id"] == session_id), None)
         if session is None:
@@ -298,7 +299,7 @@ class Gateway:
                 result = None
                 if compact and self.item_paging:
                     try:
-                        result = await self.item_turns(session_id, cursor)
+                        result = await self.item_turns(session_id, cursor, include_metadata=not inventory)
                     except RpcError as exc:
                         if exc.code != -32601:
                             raise
@@ -310,29 +311,35 @@ class Gateway:
                     if cursor:
                         params["cursor"] = cursor
                     result = await self.rpc.call("thread/turns/list", params)
-                if not cursor and result.get("data"):
+                if not inventory and not cursor and result.get("data"):
                     self.hydrate_activity(session_id, result["data"][0])
                     self.cached = None
                 items = []
                 for turn in reversed(result.get("data", [])):
-                    marker = {"id": f"turn-{turn['id']}", "type": "turn", "status": turn.get("status"), "error": turn.get("error"), "turn_id": turn["id"]}
-                    marker.update(started_at=turn.get("startedAt"), completed_at=turn.get("completedAt"), duration_ms=turn.get("durationMs"))
-                    diff = self.db.execute("SELECT diff FROM turn_diffs WHERE session_id=? AND turn_id=?", (session_id, turn["id"])).fetchone()
-                    if diff is not None:
-                        marker["diff"] = diff["diff"]
-                    workspace = await self.changes.finish(session_id, turn)
-                    if workspace:
-                        marker.update(workspace_diff=workspace["diff"], workspace_source=workspace["source"], workspace_warning=workspace["warning"])
-                    items.append(marker)
+                    if not inventory:
+                        marker = {"id": f"turn-{turn['id']}", "type": "turn", "status": turn.get("status"), "error": turn.get("error"), "turn_id": turn["id"]}
+                        marker.update(started_at=turn.get("startedAt"), completed_at=turn.get("completedAt"), duration_ms=turn.get("durationMs"))
+                        diff = self.db.execute("SELECT diff FROM turn_diffs WHERE session_id=? AND turn_id=?", (session_id, turn["id"])).fetchone()
+                        if diff is not None:
+                            marker["diff"] = diff["diff"]
+                        workspace = await self.changes.finish(session_id, turn)
+                        if workspace:
+                            marker.update(workspace_diff=workspace["diff"], workspace_source=workspace["source"], workspace_warning=workspace["warning"])
+                        items.append(marker)
                     agent = self.protocol.agent(session_id)
                     original_request = json.loads(agent["request_json"]) if agent else {}
                     messages = list(self.db.execute("SELECT m.text,i.artifacts FROM message_inputs i JOIN messages m ON m.id=i.message_id WHERE m.session_id=? AND m.turn_id=?", (session_id, turn["id"])))
-                    missing_ids = None
-                    if compact:
-                        missing_ids = self.live_reasoning_ids(session_id, turn) if not cursor else set()
-                    for item in self.reasoning.items(session_id, turn["id"], turn.get("items", []), missing_ids=missing_ids):
+                    turn_items = turn.get("items", [])
+                    if not inventory:
+                        missing_ids = (self.live_reasoning_ids(session_id, turn) if not cursor else set()) if compact else None
+                        turn_items = self.reasoning.items(session_id, turn["id"], turn_items, missing_ids=missing_ids)
+                    for item in turn_items:
+                        kind = item.get("type")
+                        if inventory and (kind == "fileChange" or
+                                          kind in ("commandExecution", "reasoning") and not (item.get("attachments") or item.get("images"))):
+                            continue
                         normalized = {**item, "id": f"{turn['id']}:{item.get('id', len(items))}", "turn_id": turn["id"]}
-                        if item.get("type") == "userMessage":
+                        if kind == "userMessage":
                             content = item.get("content") or []
                             first_text = content[0].get("text", "") if content else ""
                             ids = None
@@ -349,14 +356,20 @@ class Gateway:
                         normalized = await self.media.enrich(normalized, session.get("cwd"), f"{session_id}:{turn['id']}:{item.get('id')}")
                         items.append(normalized)
                 page = {"items": items, "next_cursor": result.get("nextCursor"), "source": "codex", "warning": None}
-                self.pages[key] = (time.monotonic(), page)
-                while len(self.pages) > 64:
-                    self.pages.popitem(last=False)
+                if not inventory:
+                    self.pages[key] = (time.monotonic(), page)
+                    while len(self.pages) > 64:
+                        self.pages.popitem(last=False)
                 return page
             except (RpcError, OSError, TimeoutError) as exc:
                 if cursor:
                     raise RpcError(f"Cannot load this history page: {exc}") from exc
-        result = self.history.page(self.history.find(session_id), cursor.removeprefix("record:") if cursor else None)
+        row = self.history.find(session_id)
+        before = cursor.removeprefix("record:") if cursor else None
+        if inventory:
+            result = await asyncio.to_thread(self.history.page, row, before, cache=False)
+        else:
+            result = self.history.page(row, before)
         for entry in result["items"]:
             record = entry.get("record", entry)
             kind = record.get("type")

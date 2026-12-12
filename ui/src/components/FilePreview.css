@@ -14,20 +14,13 @@
   gap: 4px;
 }
 
-.file-preview-zoom {
-  display: flex;
-  flex-shrink: 0;
-  margin-inline-end: 4px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
 .file-preview-media-scroll {
   --media-width-limit: calc(100vw - 2 * var(--media-margin) - 2px);
   --media-height-limit: max(1px, calc(100dvh - 2 * var(--media-margin) - var(--media-header-height) - 2px));
   --media-fit-width: min(var(--media-width), var(--media-width-limit), calc(var(--media-height-limit) * var(--media-ratio)));
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .file-preview-media-scroll:focus-visible {
@@ -44,11 +37,51 @@
   background: var(--code);
 }
 
-.file-preview-media-stage > :is(img, video) {
+.file-preview-media-stage > :is(.file-preview-image, video) {
   flex: none;
-  width: calc(var(--media-fit-width) * var(--media-zoom));
+  width: var(--media-fit-width);
   max-width: none;
   margin: auto;
+}
+
+.file-preview-image {
+  position: relative;
+  cursor: zoom-in;
+  user-select: none;
+  touch-action: pan-x pan-y;
+}
+
+.file-preview-image:disabled { cursor: default; }
+
+.file-preview-media-stage > .file-preview-image[data-actual-size] {
+  width: var(--media-width);
+  cursor: grab;
+}
+
+.file-preview-media-stage > .file-preview-image[data-dragging] { cursor: grabbing; }
+
+.file-preview-image img {
+  width: 100%;
+  pointer-events: none;
+}
+
+.file-preview-image-magnifier {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: white;
+  background: rgb(0 0 0 / 0.72);
+  pointer-events: none;
+}
+
+.file-preview-image:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
 }
 
 @media (max-width: 600px) {

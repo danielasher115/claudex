@@ -7,6 +7,7 @@ import { FAMILY_CHANGES_ID, familyRunId, diffFiles, type RunChanges } from "../c
 const patch = "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -10,2 +20,2 @@\n keep\n-old code\n+new code\n";
 const run: RunChanges = { id: "run-one", prompt: "Fix the app", status: "completed", files: diffFiles(patch), source: "native", lastItemId: "last" };
 beforeEach(() => {
+  localStorage.clear();
   HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { this.style.display = "block"; });
   HTMLElement.prototype.hidePopover = vi.fn(function (this: HTMLElement) { this.style.display = "none"; });
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -86,4 +87,16 @@ test("all agents preserves overlapping paths and allows each agent run to be rev
   fireEvent.click(screen.getByRole("combobox", { name: "Run" }));
   fireEvent.click(screen.getByRole("option", { name: /Worker · Run 1/ }));
   expect(screen.getByRole("table").textContent).toContain("Worker code");
+});
+
+
+test("diff layout and wrapping survive closing the panel", () => {
+  const changes = <Changes runs={[run]} close={vi.fn()} embedded />;
+  const first = render(changes);
+  fireEvent.click(screen.getByRole("button", { name: "Split" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Wrap lines" }));
+  first.unmount();
+  render(changes);
+  expect(screen.getByRole("button", { name: "Split", pressed: true })).toBeTruthy();
+  expect((screen.getByRole("checkbox", { name: "Wrap lines" }) as HTMLInputElement).checked).toBe(true);
 });

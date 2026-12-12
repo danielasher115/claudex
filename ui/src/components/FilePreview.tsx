@@ -1,5 +1,5 @@
-import { Download, ExternalLink, Minus, Plus } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { Download, ExternalLink, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { api, type Artifact } from "../api";
 import { CopyButton, Dialog, Loading } from "./shared";
 import { Markdown, fenced } from "./Markdown";
@@ -7,7 +7,6 @@ import { FileReferenceScope, useFileReference } from "./FileLinks";
 import "./FilePreview.css";
 
 type PreviewProps = { file: Artifact; close: () => void };
-const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 3, 4, 6, 8];
 
 const LANGUAGES: Record<string, string> = { py: "python", js: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript", json: "json", jsonl: "json", md: "markdown", sh: "bash", yml: "yaml", yaml: "yaml", toml: "ini", html: "xml", xml: "xml", css: "css", sql: "sql", rs: "rust", go: "go", cs: "csharp", diff: "diff", patch: "diff" };
 
@@ -35,53 +34,115 @@ function MediaPreview({ file, close }: PreviewProps) {
   const image = file.kind === "image";
   const contentUrl = `/api/artifacts/${encodeURIComponent(file.id)}/content`;
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
-  const [zoomIndex, setZoomIndex] = useState(0);
+  const [canZoom, setCanZoom] = useState(false);
+  const [actualSize, setActualSize] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [failed, setFailed] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const zoomCenter = useRef<{ x: number; y: number } | null>(null);
-  const zoom = ZOOM_LEVELS[zoomIndex];
+  const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
+  const dragged = useRef(false);
   const mediaStyle = {
     "--media-width": `${size?.width ?? 288}px`,
     "--media-ratio": size ? size.width / size.height : 2,
-    "--media-zoom": zoom,
   } as CSSProperties;
 
-  function changeZoom(index: number) {
-    const element = viewport.current;
-    if (element?.scrollWidth && element.scrollHeight) {
-      zoomCenter.current = {
-        x: (element.scrollLeft + element.clientWidth / 2) / element.scrollWidth,
-        y: (element.scrollTop + element.clientHeight / 2) / element.scrollHeight,
-      };
-    }
-    setZoomIndex(index);
-  }
+  useLayoutEffect(() => {
+    const element = stage.current;
+    if (!image || !size || !element) return;
+    const measure = () => {
+      const bounds = element.getBoundingClientRect();
+      const scaled = size.width - bounds.width > 0.5 || size.height - bounds.height > 0.5;
+      setCanZoom(scaled);
+      if (!scaled) setActualSize(false);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => observer?.disconnect();
+  }, [image, size]);
+
   useLayoutEffect(() => {
     const element = viewport.current;
-    const center = zoomCenter.current;
-    if (!element || !center) return;
-    element.scrollLeft = center.x * element.scrollWidth - element.clientWidth / 2;
-    element.scrollTop = center.y * element.scrollHeight - element.clientHeight / 2;
+    if (!element) return;
+    const center = actualSize ? zoomCenter.current : null;
+    element.scrollLeft = center ? center.x * element.scrollWidth - element.clientWidth / 2 : 0;
+    element.scrollTop = center ? center.y * element.scrollHeight - element.clientHeight / 2 : 0;
     zoomCenter.current = null;
-  }, [zoomIndex]);
+  }, [actualSize]);
+
+  function toggleZoom(event: MouseEvent<HTMLButtonElement>) {
+    if (event.detail && dragged.current) return;
+    if (!actualSize) {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      zoomCenter.current = event.detail && bounds.width && bounds.height
+        ? { x: (event.clientX - bounds.left) / bounds.width, y: (event.clientY - bounds.top) / bounds.height }
+        : { x: 0.5, y: 0.5 };
+    }
+    setActualSize(!actualSize);
+  }
+
+  function startPan(event: PointerEvent<HTMLButtonElement>) {
+    if (pan.current || event.button !== 0) return;
+    dragged.current = false;
+    const element = viewport.current;
+    if (!actualSize || !element || event.pointerType === "touch") return;
+    pan.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: element.scrollLeft, top: element.scrollTop };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function movePan(event: PointerEvent<HTMLButtonElement>) {
+    const gesture = pan.current;
+    const element = viewport.current;
+    if (!gesture || !element || gesture.pointerId !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!dragged.current) {
+      if (Math.hypot(dx, dy) < 4) return;
+      dragged.current = true;
+      setDragging(true);
+    }
+    element.scrollLeft = gesture.left - dx;
+    element.scrollTop = gesture.top - dy;
+  }
+
+  function finishPan(event: PointerEvent<HTMLButtonElement>) {
+    if (pan.current?.pointerId !== event.pointerId) return;
+    pan.current = null;
+    setDragging(false);
+  }
 
   function updateSize(width: number, height: number) {
     if (width && height) setSize({ width, height });
   }
   const openLabel = image ? "Open image in new tab" : "Open video in new tab";
+  const zoomLabel = actualSize ? "Fit image to window" : "View image at actual size";
   return <Dialog title={`Preview of ${file.name}`} subtitle={file.source_path} close={close} className="file-preview file-preview-media" actions={<>
-    {image && <div className="file-preview-zoom" role="group" aria-label="Image zoom">
-      <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={zoomIndex === 0 || failed} onClick={() => changeZoom(zoomIndex - 1)}><Minus className="size-3.5" /></button>
-      <button type="button" className="icon-button min-w-12 text-xs tabular-nums" aria-label="Fit image to window" title="Fit image to window" disabled={zoomIndex === 0 || failed} onClick={() => changeZoom(0)}>{zoomIndex === 0 ? "Fit" : `${zoom * 100}%`}</button>
-      <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={!size || failed || zoomIndex === ZOOM_LEVELS.length - 1} onClick={() => changeZoom(zoomIndex + 1)}><Plus className="size-3.5" /></button>
-    </div>}
     <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
     <a href={contentUrl} download={file.name} className="icon-button" aria-label="Download" title="Download"><Download className="size-3.5" /></a>
   </>}>
-    <div ref={viewport} className="file-preview-media-scroll" style={mediaStyle} role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={zoomIndex > 0 && !failed ? 0 : undefined}>
-      <div className="file-preview-media-stage">
+    <div ref={viewport} className="file-preview-media-scroll" style={mediaStyle} role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
+      <div ref={stage} className="file-preview-media-stage">
         {failed ? <p role="alert" className="m-auto p-4 text-sm text-removed-ink">Could not load this {image ? "image" : "video"}.</p>
-          : image ? <img src={contentUrl} alt={file.name} onLoad={event => updateSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
+          : image ? <button
+              type="button"
+              className="file-preview-image"
+              aria-label={canZoom ? zoomLabel : undefined}
+              title={canZoom ? zoomLabel : undefined}
+              disabled={!canZoom}
+              data-actual-size={actualSize || undefined}
+              data-dragging={dragging || undefined}
+              onClick={toggleZoom}
+              onPointerDown={startPan}
+              onPointerMove={movePan}
+              onPointerUp={finishPan}
+              onPointerCancel={finishPan}
+              onLostPointerCapture={finishPan}
+            >
+              <img src={contentUrl} alt={file.name} draggable={false} onLoad={event => updateSize(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} onError={() => setFailed(true)} />
+              {canZoom && <span className="file-preview-image-magnifier">{actualSize ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}</span>}
+            </button>
           : <video src={contentUrl} aria-label={file.name} controls preload="metadata" onLoadedMetadata={event => updateSize(event.currentTarget.videoWidth, event.currentTarget.videoHeight)} onError={() => setFailed(true)} />}
       </div>
     </div>
