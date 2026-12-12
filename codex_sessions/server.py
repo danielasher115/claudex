@@ -97,6 +97,10 @@ def source_items(items, *, include_changes=True):
             source["results"] = [{key: entry[key] for key in ("url", "link", "title") if isinstance(entry.get(key), str)}
                                  for entry in record.get("results", []) if isinstance(entry, dict)] if isinstance(record.get("results"), list) else []
         if kind == "turn" or source.keys() - {"id", "type", "role", "turn_id"}:
+            for key in ("timestamp", "_started_at", "startedAtMs", "_completed_at", "completedAtMs"):
+                value = item.get(key, record.get(key))
+                if type(value) in (int, float) or isinstance(value, str) and len(value) <= 64:
+                    source[key] = value
             result.append(source)
     return result
 

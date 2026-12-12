@@ -1,9 +1,10 @@
-import { Download, ExternalLink, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { api, type Artifact } from "../api";
 import { CopyButton, Dialog, Loading } from "./shared";
 import { Markdown, fenced } from "./Markdown";
-import { FileReferenceScope, useFileReference } from "./FileLinks";
+import { fileLinkName, FileReferenceScope, resolveFilePreview, useFileReference } from "./FileLinks";
+import type { FamilySource } from "../useFamilyResources";
 import "./FilePreview.css";
 
 type PreviewProps = { file: Artifact; close: () => void };
@@ -26,37 +27,109 @@ function followSection(event: MouseEvent<HTMLDivElement>) {
 }
 
 export function FilePreview({ file, close }: PreviewProps) {
-  const Preview = file.kind === "image" || file.kind === "video" ? MediaPreview : DocumentPreview;
-  return <Preview key={file.id} file={file} close={close} />;
+  return file.kind === "image" || file.kind === "video"
+    ? <MediaDialog file={file} name={file.name} path={file.source_path} close={close} />
+    : <DocumentPreview key={file.id} file={file} close={close} />;
 }
 
-function MediaPreview({ file, close }: PreviewProps) {
+interface GalleryNavigation { index: number; total: number; previous?: () => void; next?: () => void }
+
+export function SourceImagePreview({ images, initialIndex, close }: { images: FamilySource[]; initialIndex: number; close: () => void }) {
+  const [index, setIndex] = useState(initialIndex);
+  const source = images[index];
+  const [loaded, setLoaded] = useState<{ source: FamilySource; file?: Artifact; error?: string }>();
+  useEffect(() => {
+    if (source.file || !source.href) return;
+    const request = new AbortController();
+    void resolveFilePreview(source, source.href, request.signal).then(file => {
+      if (!request.signal.aborted) setLoaded(file.kind === "image" ? { source, file } : { source, error: "This source could not be opened as an image." });
+    }).catch((failure: Error) => {
+      if (!request.signal.aborted) setLoaded({ source, error: failure.message });
+    });
+    return () => request.abort();
+  }, [source]);
+  const resolved = loaded?.source === source ? loaded : undefined;
+  const file = source.file ?? resolved?.file;
+  const navigation = images.length > 1 ? {
+    index, total: images.length,
+    previous: index > 0 ? () => setIndex(current => Math.max(0, current - 1)) : undefined,
+    next: index + 1 < images.length ? () => setIndex(current => Math.min(images.length - 1, current + 1)) : undefined,
+  } : undefined;
+  return <MediaDialog file={file} name={file?.name ?? fileLinkName(source.href ?? source.name)}
+    path={file?.source_path ?? source.href} close={close} navigation={navigation} error={resolved?.error} />;
+}
+
+function MediaDialog({ file, name, path, close, navigation, error }: {
+  file?: Artifact; name: string; path?: string; close: () => void; navigation?: GalleryNavigation; error?: string;
+}) {
+  const contentUrl = file ? `/api/artifacts/${encodeURIComponent(file.id)}/content` : undefined;
+  const openLabel = file?.kind === "video" ? "Open video in new tab" : "Open image in new tab";
+  const navigate = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (!navigation || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const target = event.target as HTMLElement;
+    if (target.matches(".file-preview-media-scroll") && target.scrollWidth > target.clientWidth) return;
+    const go = event.key === "ArrowLeft" ? navigation.previous : event.key === "ArrowRight" ? navigation.next : undefined;
+    if (go) { event.preventDefault(); go(); }
+  };
+  return <Dialog title={`Preview of ${name}`} subtitle={path} close={close} onKeyDown={navigation ? navigate : undefined} className="file-preview file-preview-media" actions={<>
+    {navigation && <div className="file-preview-navigation" role="group" aria-label="Source images">
+      <button type="button" className="icon-button" aria-label="Previous image" title="Previous image (Left arrow)" aria-disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-4" /></button>
+      <output aria-label="Image position">{navigation.index + 1} / {navigation.total}</output>
+      <button type="button" className="icon-button" aria-label="Next image" title="Next image (Right arrow)" aria-disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-4" /></button>
+    </div>}
+    {contentUrl && <>
+      <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
+      <a href={contentUrl} download={name} className="icon-button" aria-label="Download" title="Download"><Download className="size-3.5" /></a>
+    </>}
+  </>}>
+    {file && contentUrl ? <MediaViewport key={file.id} file={file} contentUrl={contentUrl} />
+      : <div className="p-5">{error ? <p role="alert" className="text-xs text-removed-ink">{error}</p> : <Loading label="Opening image" />}</div>}
+  </Dialog>;
+}
+
+interface Dimensions { width: number; height: number }
+interface MediaLimits extends Dimensions { clientWidth: number; clientHeight: number }
+
+function MediaViewport({ file, contentUrl }: { file: Artifact; contentUrl: string }) {
   const image = file.kind === "image";
-  const contentUrl = `/api/artifacts/${encodeURIComponent(file.id)}/content`;
-  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
-  const [canZoom, setCanZoom] = useState(false);
+  const [size, setSize] = useState<Dimensions | null>(null);
+  const [limits, setLimits] = useState<MediaLimits | null>(null);
   const [actualSize, setActualSize] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [failed, setFailed] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
-  const fitSize = useRef<HTMLDivElement>(null);
+  const measureLimits = useRef<HTMLDivElement>(null);
   const zoomCenter = useRef<{ x: number; y: number } | null>(null);
   const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
   const dragged = useRef(false);
+  const wider = Boolean(size && limits && size.width > limits.width);
+  const taller = Boolean(size && limits && size.height > limits.height);
+  const canZoom = wider || taller;
+  const scale = size && limits ? Math.min(1,
+    taller && !wider ? limits.clientWidth / size.width : 1,
+    wider && !taller ? limits.clientHeight / size.height : 1) : 1;
+  const zoomWidth = (size?.width ?? 288) * scale;
+  const zoomHeight = (size?.height ?? 144) * scale;
+  const scrollX = actualSize && Boolean(limits && zoomWidth > limits.width);
+  const scrollY = actualSize && Boolean(limits && zoomHeight > limits.height);
   const mediaStyle = {
     "--media-width": `${size?.width ?? 288}px`,
-    "--media-height": `${size?.height ?? 144}px`,
     "--media-ratio": size ? size.width / size.height : 2,
+    "--media-zoom-width": `${zoomWidth}px`,
+    "--media-zoom-height": `${zoomHeight}px`,
+    "--media-vertical-gutter": `${scrollY && limits ? limits.width - limits.clientWidth : 0}px`,
+    "--media-horizontal-gutter": `${scrollX && limits ? limits.height - limits.clientHeight : 0}px`,
   } as CSSProperties;
 
   useLayoutEffect(() => {
-    const element = fitSize.current;
+    const element = measureLimits.current;
     if (!image || !size || !element) return;
     const measure = () => {
-      const bounds = element.getBoundingClientRect();
-      const scaled = size.width - bounds.width > 0.5 || size.height - bounds.height > 0.5;
-      setCanZoom(scaled);
-      if (!scaled) setActualSize(false);
+      const { offsetWidth: width, offsetHeight: height, clientWidth, clientHeight } = element;
+      if (!width || !height) return;
+      setLimits(previous => previous?.width === width && previous.height === height && previous.clientWidth === clientWidth &&
+        previous.clientHeight === clientHeight ? previous : { width, height, clientWidth, clientHeight });
+      if (size.width <= width && size.height <= height) setActualSize(false);
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -117,16 +190,12 @@ function MediaPreview({ file, close }: PreviewProps) {
   function updateSize(width: number, height: number) {
     if (width && height) setSize({ width, height });
   }
-  const openLabel = image ? "Open image in new tab" : "Open video in new tab";
   const zoomLabel = actualSize ? "Fit image to window" : "View image at actual size";
   const surfaceLabel = actualSize ? `Fit ${file.name} to window` : `View ${file.name} at actual size`;
-  return <Dialog title={`Preview of ${file.name}`} subtitle={file.source_path} close={close} className="file-preview file-preview-media" actions={<>
-    <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
-    <a href={contentUrl} download={file.name} className="icon-button" aria-label="Download" title="Download"><Download className="size-3.5" /></a>
-  </>}>
-    <div className="file-preview-media-viewport" style={mediaStyle} data-actual-size={actualSize || undefined}>
-      {image && <div ref={fitSize} className="file-preview-media-fit-size" aria-hidden="true" />}
-      <div ref={viewport} className="file-preview-media-scroll" role="region" aria-label={image ? "Image preview" : "Video preview"} tabIndex={actualSize && !failed ? 0 : undefined}>
+  return <div className="file-preview-media-viewport" style={mediaStyle} data-actual-size={actualSize || undefined}>
+      {image && <div ref={measureLimits} className="file-preview-media-limits" aria-hidden="true" />}
+      <div ref={viewport} className="file-preview-media-scroll" role="region" aria-label={image ? "Image preview" : "Video preview"}
+        data-scroll-x={scrollX || undefined} data-scroll-y={scrollY || undefined} tabIndex={actualSize && !failed ? 0 : undefined}>
         <div className="file-preview-media-stage">
           {failed ? <p role="alert" className="m-auto p-4 text-sm text-removed-ink">Could not load this {image ? "image" : "video"}.</p>
             : image ? <button
@@ -153,8 +222,7 @@ function MediaPreview({ file, close }: PreviewProps) {
       {canZoom && !failed && <button type="button" className="file-preview-image-magnifier" aria-label={zoomLabel} title={zoomLabel} onClick={() => toggleZoom()}>
         {actualSize ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
       </button>}
-    </div>
-  </Dialog>;
+    </div>;
 }
 
 function DocumentPreview({ file, close }: PreviewProps) {

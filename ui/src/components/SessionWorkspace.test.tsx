@@ -10,7 +10,7 @@ const children: Child[] = [{ thread_id: "child", parent_id: "root", name: child.
 const screenshot: Artifact = { id: "screen", name: "parser.png", kind: "image", mime: "image/png", content_url: "/screen.png", size: 10, characters: 0, pages: null, image_count: 1, status: "ready" };
 let items: Item[];
 let childItems: Item[];
-let fetcher: ReturnType<typeof vi.fn>;
+let fetcher: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 const props = { id: "root", summary: root, sessions: [root, child], connected: true, onChange: vi.fn(), pinned: false, togglePin: vi.fn() };
 
 beforeEach(() => {
@@ -22,7 +22,7 @@ beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
-  fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/view") ? {
+  fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => new Response(JSON.stringify(url.endsWith("/view") ? {
     session: url.includes("/child/") ? child : root,
     children: url.includes("/child/") ? [] : children,
     history: { items: url.includes("/child/") ? childItems : items, source: "codex", next_cursor: null, warning: null },
@@ -82,6 +82,46 @@ test("sources show prepared screenshots, generated images, and real links with p
   fireEvent.click(within(panel).getByRole("button", { name: "Add sources" }));
   expect(screen.getByRole("textbox", { name: "Message Codex" })).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: "Session tabs" })).toBeNull();
+});
+
+test("Sources gallery follows the image order and opens linked images on demand", async () => {
+  items[0].startedAtMs = Date.parse("2026-12-12T09:10:00Z");
+  items.push(
+    { id: "created", type: "imageGeneration", _completed_at: Date.parse("2026-12-12T09:11:00Z") / 1000,
+      images: [{ ...screenshot, id: "generated", name: "result.png" }] },
+    { id: "links", type: "agentMessage", text: "[Local image](/repo/photo.png) [Remote image](https://example.com/remote.png)" },
+  );
+  const normal = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((url: string, init?: RequestInit) => init?.method === "POST"
+    ? Promise.resolve(new Response(JSON.stringify({ ...screenshot, id: "photo", name: "photo.png", source_path: "/repo/photo.png" }), { status: 200 }))
+    : normal(url, init));
+  await open();
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Session resources" })).getByRole("button", { name: "Sources" }));
+  const panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  const recorded = panel.getByRole("button", { name: "Preview parser.png" }).querySelector("time");
+  expect(recorded?.getAttribute("datetime")).toBe("2026-12-12T09:10:00.000Z");
+  expect(panel.getByRole("button", { name: "Preview result.png" }).querySelector("time")?.getAttribute("datetime")).toBe("2026-12-12T09:11:00.000Z");
+  expect(panel.getByRole("link", { name: /^Remote image/ }).querySelector("time")).toBeNull();
+
+  fireEvent.click(panel.getByRole("button", { name: "Preview parser.png" }));
+  const dialog = await screen.findByRole("dialog", { name: "Preview of parser.png" });
+  expect(within(dialog).getByLabelText("Image position").textContent).toBe("1 / 3");
+  expect(within(dialog).getByRole("button", { name: "Previous image" }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  expect(await screen.findByRole("dialog", { name: "Preview of result.png" })).toBe(dialog);
+  expect(within(dialog).getByLabelText("Image position").textContent).toBe("2 / 3");
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith("/files/preview"))).toBe(false);
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Next image" }));
+  expect(await within(dialog).findByRole("img", { name: "photo.png" })).toBeTruthy();
+  const request = fetcher.mock.calls.find(([url]) => url.endsWith("/files/preview"))!;
+  expect(request[0]).toBe("/api/sessions/root/files/preview");
+  expect(JSON.parse(String(request[1]?.body))).toEqual({ item_id: "links", href: "/repo/photo.png" });
+  expect(within(dialog).getByRole("button", { name: "Next image" }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+  expect(within(dialog).getByRole("img", { name: "result.png" })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close dialog" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("Sources filters and groups files in Hive while preserving scoped previews and external links", async () => {

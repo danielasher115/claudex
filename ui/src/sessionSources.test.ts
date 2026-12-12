@@ -66,3 +66,17 @@ test("reuses unchanged items, refreshes replacement objects and isolates cached 
   expect(file.name).toBe("cached.png");
   expect(collectSources([{ ...item, text: "[Updated](https://example.com/updated)" }]).map(source => source.name)).toEqual(["cached.png", "Updated"]);
 });
+
+test("retains the earliest recorded source time and leaves undated draft attachments without a time", () => {
+  const newer = Date.parse("2026-12-12T09:18:00Z");
+  const earlier = Date.parse("2026-12-12T09:08:00Z");
+  const file = image("capture");
+  const sources = collectSources([
+    { id: "generation", type: "imageGeneration", startedAtMs: earlier, completedAtMs: newer, images: [file] },
+    { id: "answer", type: "record", timestamp: new Date(newer).toISOString(), record: { type: "message", role: "assistant", text: "[Docs](https://example.com/docs)" } },
+    { id: "older", type: "agentMessage", startedAtMs: earlier, text: "[Docs](https://example.com/docs)" },
+  ], [image("draft")]);
+  expect(sources.map(source => [source.id, source.addedAt])).toEqual([
+    ["file:capture", newer], ["link:https://example.com/docs", earlier], ["file:draft", undefined],
+  ]);
+});

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { ChevronRight, CirclePlay, File, FileDiff, FileText, Flower2, GitBranch, Grid2X2, Image, Link2, List, Maximize2, Minimize2, PanelRight, Plus, Video, X } from "lucide-react";
 import { ago, exactTime, project, type Child, type Session } from "../api";
 import { ChangeCounts } from "./Diff";
-import { FileLink, fileLinkName, FileReferenceScope } from "./FileLinks";
+import { FileLink, fileLinkName, FileReferenceScope, isLocalFileLink } from "./FileLinks";
 import { Select } from "./Select";
 import { Loading, Status } from "./shared";
 import { SessionView, type SessionResources, type SessionViewProps } from "./SessionView";
@@ -10,10 +10,15 @@ import { useDropdownPosition } from "./dropdown";
 import { useFamilyResources, type FamilySource } from "../useFamilyResources";
 import { useSourceInventory } from "../useSourceInventory";
 import { usePreference } from "../preferences";
+import { withEarliestSourceTime } from "../sessionSources";
+import { exactTime as exactSourceTime, shortDateTime } from "../time";
 import { FAMILY_CHANGES_ID, familyRunId, type ChangedFile } from "../changes";
 
 const Changes = lazy(() => import("./Changes").then(module => ({ default: module.Changes })));
 const FilePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.FilePreview })));
+const SourceImagePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.SourceImagePreview })));
+type SourcePreview = { source: FamilySource } | { images: FamilySource[]; index: number };
+type OpenSource = (source: FamilySource, images: FamilySource[]) => void;
 const tabKinds = ["agents", "sources", "changes", "agent"] as const;
 type Tab = { key: string; kind: typeof tabKinds[number]; sessionId: string; runId?: string };
 type WorkspaceTabs = { tabs: Tab[]; selected: string | null; maximized: boolean };
@@ -66,7 +71,11 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
     document.body.classList.remove("resizing");
   };
   const [focus, setFocus] = useState<"main" | "dock">(savedTabs.selected ? "dock" : "main");
-  const [preview, setPreview] = useState<{ source: FamilySource; sessionId: string } | null>(null);
+  const [preview, setPreview] = useState<SourcePreview | null>(null);
+  const openSource: OpenSource = (source, images) => {
+    const index = images.indexOf(source);
+    setPreview(index < 0 ? { source } : { images, index });
+  };
   const layout = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null), menuElement = useRef<HTMLDivElement>(null);
   const contextTrigger = useRef<HTMLElement>(null), contextElement = useRef<HTMLDivElement>(null);
@@ -177,7 +186,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
           headerActions={<button type="button" className="icon-button" aria-label="Session resources" aria-expanded={!active && rail} title="Session resources" onClick={toggleResources}><PanelRight className="size-4" /></button>} />
       </div>
       <aside className="workspace-resources" aria-label="Session resources">
-        <ResourceCard resources={root} changes={family.changes} sources={family.sources} session={props.summary} open={kind => open(kind, props.id, kind === "changes" ? FAMILY_CHANGES_ID : undefined)} addAgent={props.launchChild} preview={source => setPreview({ source, sessionId: source.sessionId })} />
+        <ResourceCard resources={root} changes={family.changes} sources={family.sources} session={props.summary} open={kind => open(kind, props.id, kind === "changes" ? FAMILY_CHANGES_ID : undefined)} addAgent={props.launchChild} preview={openSource} />
       </aside>
     </section>
     {active && <>
@@ -218,7 +227,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
         </div>)}
         {tabs.filter(tab => tab.kind !== "agent").map(tab => <div key={tab.key} id={`panel-${tab.key}`} role="tabpanel" aria-labelledby={`tab-${tab.key}`} hidden={selected !== tab.key} className="workspace-tabpanel">
           {tab.kind === "agents" ? <AgentsPanel id={tab.sessionId} resources={resources[tab.sessionId]} sessions={sessions} select={openAgent} />
-            : tab.kind === "sources" ? <SourcesPanel resources={resources[tab.sessionId]} family={family} inventory={inventory} agents={root?.children ?? []} sessionId={tab.sessionId} addSources={() => attachSources(tab.sessionId)} preview={source => setPreview({ source, sessionId: source.sessionId })} />
+            : tab.kind === "sources" ? <SourcesPanel resources={resources[tab.sessionId]} family={family} inventory={inventory} agents={root?.children ?? []} sessionId={tab.sessionId} addSources={() => attachSources(tab.sessionId)} preview={openSource} />
               : <Suspense fallback={<div className="p-5"><Loading label="Opening changes" /></div>}><Changes key={tab.runId ?? "latest"} embedded runs={tab.sessionId === props.id ? family.runs : resources[tab.sessionId]?.runs ?? []} initialRun={tab.runId ?? (tab.sessionId === props.id ? FAMILY_CHANGES_ID : undefined)} close={() => closeTab(tab.key)} />{tab.sessionId === props.id && <div className="border-t border-line px-5 py-2 text-xs text-faint">{family.loading && <Loading label="Loading subagent changes" />}{family.error && <p role="status">Some subagent changes could not be loaded: {family.error}<button type="button" className="ml-2 underline" onClick={family.retry}>Retry</button></p>}{family.hasEarlier && <button type="button" disabled={family.loading} onClick={family.loadEarlier}>Load earlier subagent changes</button>}{root?.hasEarlier && <button type="button" className="ml-3" disabled={root.loadingEarlier} onClick={root.loadEarlier}>Load earlier managing agent changes</button>}</div>}</Suspense>}
         </div>)}
       </aside>
@@ -229,7 +238,12 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
       <button type="button" role="menuitem" disabled={tabs.at(-1)?.key === contextMenu} onClick={() => closeGroup(contextMenu, true)}>Close tabs to the right</button>
       <button type="button" role="menuitem" disabled={!closed.current.length} onClick={reopenTab}>Reopen closed tab<kbd>Alt Shift T</kbd></button>
     </div></div>}
-    {preview?.source.file && <FileReferenceScope sessionId={preview.sessionId} itemId={preview.source.itemId}><Suspense fallback={<Loading label="Opening source" />}><FilePreview file={preview.source.file} close={() => setPreview(null)} /></Suspense></FileReferenceScope>}
+    {preview && <Suspense fallback={<Loading label="Opening source" />}>
+      {"images" in preview ? <SourceImagePreview images={preview.images} initialIndex={preview.index} close={() => setPreview(null)} />
+        : preview.source.file && <FileReferenceScope sessionId={preview.source.sessionId} itemId={preview.source.itemId}>
+          <FilePreview file={preview.source.file} close={() => setPreview(null)} />
+        </FileReferenceScope>}
+    </Suspense>}
   </div>;
 }
 
@@ -238,9 +252,11 @@ function AgentAvatar({ id }: { id: string }) {
   return <Flower2 aria-hidden className="agent-avatar size-5 shrink-0" style={{ color, fill: color }} />;
 }
 
-function ResourceCard({ resources, changes, sources, session, open, addAgent, preview }: { resources?: SessionResources; changes: ChangedFile[]; sources: FamilySource[]; session?: Session; open: (kind: "changes" | "agents" | "sources") => void; addAgent?: () => void; preview: (source: FamilySource) => void }) {
+function ResourceCard({ resources, changes, sources, session, open, addAgent, preview }: { resources?: SessionResources; changes: ChangedFile[]; sources: FamilySource[]; session?: Session; open: (kind: "changes" | "agents" | "sources") => void; addAgent?: () => void; preview: OpenSource }) {
   const agents = resources?.children ?? [];
   const count = agents.filter(working).length;
+  const entries = sources.map(sourceEntry);
+  const images = entries.filter(isPreviewableImage).map(entry => entry.source);
   return <div className="resource-card">
     <div className="resource-project" title={resources?.session?.cwd || session?.cwd}>{project(resources?.session?.cwd || session?.cwd || "")}</div>
     <button type="button" className="resource-changes" onClick={() => open("changes")}><FileDiff className="size-3.5" /><span>Changes</span>{changes.length > 0 && <ChangeCounts files={changes} />}<ChevronRight className="ml-auto size-3.5 text-faint" /></button>
@@ -248,7 +264,7 @@ function ResourceCard({ resources, changes, sources, session, open, addAgent, pr
       <button type="button" className="resource-agent-summary" aria-label={`Open subagents (${agents.length})`} onClick={() => open("agents")}><span className="resource-avatars">{agents.slice(0, 4).map(agent => <AgentAvatar key={agent.thread_id} id={agent.thread_id} />)}</span><span>{count ? `${count} working` : agents.length ? `${agents.length} done` : "No subagents"}</span>{count > 0 && agents.length > count && <span className="text-faint">{agents.length - count} done</span>}</button>
     </div>
     <div className="resource-section"><div className="resource-heading"><button type="button" onClick={() => open("sources")}>Sources</button><button type="button" className="icon-button" aria-label="Add sources" title="Attach sources to your next message" disabled={!resources} onClick={resources?.addSources}><Plus className="size-3.5" /></button></div>
-      {sources.slice(0, 3).map(source => <SourceRow key={source.id} entry={sourceEntry(source)} preview={preview} view="rail" />)}
+      {entries.slice(0, 3).map(entry => <SourceRow key={entry.source.id} entry={entry} preview={source => preview(source, images)} view="rail" />)}
       {!sources.length && <p className="resource-empty">Files, images, and links appear here</p>}
       <button type="button" className="resource-view-all" onClick={() => open("sources")}><Link2 className="size-3.5" />View all{sources.length > 0 && <span>{sources.length}</span>}</button>
     </div>
@@ -288,9 +304,15 @@ function sourceEntry(source: FamilySource) {
   return { source, filename, format, typeLabel: sourceTypes[format].label };
 }
 
+function isPreviewableImage({ source, format }: ReturnType<typeof sourceEntry>): boolean {
+  return format === "image" && (source.file ? source.file.kind === "image" : Boolean(source.href && isLocalFileLink(source.href)));
+}
+
 function SourceRow({ entry, preview, view }: { entry: ReturnType<typeof sourceEntry>; preview: (source: FamilySource) => void; view: "rail" | "list" | "hive" }) {
   const { source, filename, format } = entry;
-  const { file, href } = source;
+  const { file, href, addedAt } = source;
+  const time = addedAt === undefined ? null : <time className="source-time" dateTime={new Date(addedAt).toISOString()}
+    title={`Recorded ${exactSourceTime(addedAt)}`}>{shortDateTime(addedAt)}</time>;
   const title = file?.source_path || href || source.name;
   const name = view === "hive" && format !== "link" ? filename : source.name;
   const Icon = sourceTypes[format].icon;
@@ -304,16 +326,17 @@ function SourceRow({ entry, preview, view }: { entry: ReturnType<typeof sourceEn
     <span className="source-visual" aria-hidden="true">{visual}</span>
     <span className="source-label">
       <span className="source-name">{name}</span>
-      {view === "list" && <small>{source.sessionName && <>{source.sessionName} · </>}<span>{sourceOrigins[source.origin]}</span></small>}
+      {view === "list" && <small className="source-meta"><span>{source.sessionName && <>{source.sessionName} · </>}<span>{sourceOrigins[source.origin]}</span></span>{time}</small>}
+      {view === "hive" && time && <small>{time}</small>}
     </span>
   </>;
   return <div className={{ rail: "workspace-source is-compact", list: "workspace-source", hive: "workspace-source is-hive" }[view]} title={title}>
-    {file ? <button type="button" aria-label={"Preview " + name} onClick={() => preview(source)}>{body}</button>
+    {file || isPreviewableImage(entry) ? <button type="button" aria-label={"Preview " + name} aria-haspopup="dialog" onClick={() => preview(source)}>{body}</button>
       : <FileReferenceScope sessionId={source.sessionId} itemId={source.itemId}><FileLink href={href || ""} title={title}>{body}</FileLink></FileReferenceScope>}
   </div>;
 }
 
-function SourcesPanel({ resources, family, inventory, agents, sessionId, addSources, preview }: { resources?: SessionResources; family: ReturnType<typeof useFamilyResources>; inventory: ReturnType<typeof useSourceInventory>; agents: Child[]; sessionId: string; addSources: () => void; preview: (source: FamilySource) => void }) {
+function SourcesPanel({ resources, family, inventory, agents, sessionId, addSources, preview }: { resources?: SessionResources; family: ReturnType<typeof useFamilyResources>; inventory: ReturnType<typeof useSourceInventory>; agents: Child[]; sessionId: string; addSources: () => void; preview: OpenSource }) {
   const [view, setView] = usePreference("sources-view", "list", ["list", "hive"]);
   const [groupBy, setGroupBy] = usePreference("sources-group", "None", sourceGroupOptions.map(option => option.value));
   const [filter, setFilter] = usePreference("sources-type", "All types", sourceTypeOptions.map(option => option.value));
@@ -328,7 +351,11 @@ function SourcesPanel({ resources, family, inventory, agents, sessionId, addSour
   }
 
   const merged = new Map(family.sources.filter(source => ids.has(source.sessionId)).map(source => [source.id, source]));
-  for (const source of inventory.sources) if (ids.has(source.sessionId) && !merged.has(source.id)) merged.set(source.id, source);
+  for (const source of inventory.sources) {
+    if (!ids.has(source.sessionId)) continue;
+    const previous = merged.get(source.id);
+    merged.set(source.id, previous ? withEarliestSourceTime(previous, source) : source);
+  }
   const sources = [...merged.values()].map(sourceEntry);
   const filtered = sources.filter(entry => filter === "All types" || entry.typeLabel === filter);
   const groups = new Map<string, { label?: string; entries: typeof filtered }>();
@@ -344,6 +371,7 @@ function SourcesPanel({ resources, family, inventory, agents, sessionId, addSour
     }
     group.entries.push(entry);
   }
+  const images = [...groups.values()].flatMap(group => group.entries.filter(isPreviewableImage).map(entry => entry.source));
 
   return <div className="workspace-sources">
     <div className="workspace-panel-heading">
@@ -361,7 +389,7 @@ function SourcesPanel({ resources, family, inventory, agents, sessionId, addSour
     {[...groups].map(([id, group]) => <section className="source-group" key={id}>
       {group.label && <h3>{group.label}</h3>}
       <div className={view === "hive" ? "source-hive" : undefined}>
-        {group.entries.map(entry => <SourceRow key={entry.source.id} entry={entry} preview={preview} view={view} />)}
+        {group.entries.map(entry => <SourceRow key={entry.source.id} entry={entry} preview={source => preview(source, images)} view={view} />)}
       </div>
     </section>)}
     {!filtered.length && !inventory.loading && !inventory.error && <p className="workspace-empty">{sources.length ? "No sources match this type." : "Screenshots, files, and links from the conversation will appear here."}</p>}

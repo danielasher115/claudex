@@ -1,5 +1,5 @@
 import { Check, Copy, Loader2, Square, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEventHandler, type ReactNode } from "react";
 import { label } from "../api";
 
 export function Status({ status, compact = false, phase }: { status: string; compact?: boolean; phase?: string }) {
@@ -20,11 +20,11 @@ export function CopyButton({ text, label: name = "Copy", className = "" }: { tex
   return <button type="button" title={error ? "Clipboard unavailable" : copied ? "Copied" : name} aria-label={copied ? "Copied" : name} className={`icon-button ${className}`} onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true), () => setError(true))}>{copied ? <Check className="size-3.5 text-emerald-600" /> : error ? <X className="size-3.5" /> : <Copy className="size-3.5" />}</button>;
 }
 
-export function Dialog({ title, subtitle, children, close, canClose = true, actions, className = "" }: { title: string; subtitle?: string; children: ReactNode; close: () => void; canClose?: boolean; actions?: ReactNode; className?: string }) {
+export function Dialog({ title, subtitle, children, close, canClose = true, actions, onKeyDown, className = "" }: { title: string; subtitle?: string; children: ReactNode; close: () => void; canClose?: boolean; actions?: ReactNode; onKeyDown?: KeyboardEventHandler<HTMLDialogElement>; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const descriptionId = useId();
   useEffect(() => { ref.current?.showModal(); return () => ref.current?.close(); }, []);
-  return <dialog ref={ref} aria-label={title} aria-describedby={subtitle ? descriptionId : undefined} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (canClose) close(); }} onClick={e => { if (canClose && e.target === ref.current) close(); }} className={`modal rounded-2xl border border-line bg-panel p-0 text-ink shadow-xl backdrop:bg-black/35 ${className}`}>
+  return <dialog ref={ref} onKeyDown={onKeyDown} aria-label={title} aria-describedby={subtitle ? descriptionId : undefined} onCancel={e => { e.preventDefault(); e.stopPropagation(); if (canClose) close(); }} onClick={e => { if (canClose && e.target === ref.current) close(); }} className={`modal rounded-2xl border border-line bg-panel p-0 text-ink shadow-xl backdrop:bg-black/35 ${className}`}>
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-6 py-4"><div className="min-w-0 flex-1"><h2 className="truncate text-base font-semibold" title={title}>{title}</h2>{subtitle && <p id={descriptionId} title={subtitle} className="mt-1 truncate text-[11px] font-normal text-faint">{subtitle}</p>}</div>{actions}<button className="icon-button" aria-label="Close dialog" disabled={!canClose} onClick={close}><X className="size-4" /></button></div>
     {children}
   </dialog>;

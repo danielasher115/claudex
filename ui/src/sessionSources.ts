@@ -1,8 +1,15 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { textOf, type Artifact, type Item } from "./api";
+import { timestamp } from "./time";
+import { itemTime } from "./timeline";
 
-export interface SessionSource { id: string; name: string; origin: "attached" | "generated" | "viewed" | "referenced"; file?: Artifact; href?: string; itemId: string }
+export interface SessionSource { id: string; name: string; origin: "attached" | "generated" | "viewed" | "referenced"; file?: Artifact; href?: string; itemId: string; addedAt?: number }
+
+export function withEarliestSourceTime<T extends SessionSource>(source: T, other?: SessionSource): T {
+  const at = other?.addedAt;
+  return at !== undefined && (source.addedAt === undefined || at < source.addedAt) ? { ...source, addedAt: at } : source;
+}
 
 type RecordValue = Record<string, unknown>;
 interface MarkdownNode { type: string; url?: string; value?: string; alt?: string | null; identifier?: string; children?: MarkdownNode[] }
@@ -54,27 +61,34 @@ function markdownLinks(text: string, add: (href: unknown, name?: unknown, local?
 
 function extractSources(items: Item[], attached: Artifact[] = []): SessionSource[] {
   const sources = new Map<string, SessionSource>();
-  const addFile = (value: unknown, origin: SessionSource["origin"], itemId: string, path?: unknown) => {
+  const addFile = (value: unknown, origin: SessionSource["origin"], itemId: string, path?: unknown, time?: number | null) => {
     const candidate = object(value);
     if (typeof candidate.id !== "string" || typeof candidate.name !== "string" || typeof candidate.content_url !== "string") return;
     const file = { ...candidate, ...(typeof path === "string" && !candidate.source_path ? { source_path: path } : {}) } as Artifact;
     const id = `file:${file.id}`, previous = sources.get(id);
-    sources.set(id, { id, name: file.name, origin: previous && provenance[previous.origin] > provenance[origin] ? previous.origin : origin, file: { ...previous?.file, ...file }, itemId: previous?.itemId || itemId });
+    sources.set(id, withEarliestSourceTime({
+      id, name: file.name, origin: previous && provenance[previous.origin] > provenance[origin] ? previous.origin : origin,
+      file: { ...previous?.file, ...file }, itemId: previous?.itemId || itemId,
+      ...(time != null ? { addedAt: time } : {}),
+    }, previous));
   };
   for (const item of items) {
     const record = item.type === "record" ? object(item.record) : item;
     const type = record.type;
+    const time = itemTime(item);
+    const completed = timestamp(item._completed_at) ?? timestamp(record.completedAtMs);
+    const imageTime = type === "imageGeneration" || type === "imageView" ? completed ?? time : time;
     const user = type === "userMessage" || type === "message" && record.role === "user";
     const publicText = user || type === "agentMessage" || type === "message" && record.role === "assistant";
     const addLink = (value: unknown, name?: unknown, local = false) => {
       const href = safeHref(value, local);
       if (!href) return;
       const id = `link:${href}`;
-      if (!sources.has(id)) sources.set(id, { id, name: typeof name === "string" && name.trim() ? name : href, origin: "referenced", href, itemId: item.id });
+      if (!sources.has(id)) sources.set(id, { id, name: typeof name === "string" && name.trim() ? name : href, origin: "referenced", href, itemId: item.id, ...(time !== null ? { addedAt: time } : {}) });
     };
     for (const owner of item === record ? [item] : [item, record]) {
-      if (Array.isArray(owner.attachments)) for (const file of owner.attachments) addFile(file, "attached", item.id);
-      if (Array.isArray(owner.images)) for (const file of owner.images) addFile(file, type === "imageGeneration" ? "generated" : user ? "attached" : "viewed", item.id, record.path ?? record.savedPath);
+      if (Array.isArray(owner.attachments)) for (const file of owner.attachments) addFile(file, "attached", item.id, undefined, time);
+      if (Array.isArray(owner.images)) for (const file of owner.images) addFile(file, type === "imageGeneration" ? "generated" : user ? "attached" : "viewed", item.id, record.path ?? record.savedPath, imageTime);
     }
     if (publicText || type === "plan") markdownLinks(textOf(record.text ?? record.content), addLink);
     if (type === "webSearch") {
@@ -104,13 +118,16 @@ export function collectSources(items: Item[], attached: Artifact[] = []): Sessio
   const sources = new Map<string, SessionSource>();
   const merge = (source: SessionSource) => {
     const previous = sources.get(source.id);
-    if (previous && !source.file) return;
-    sources.set(source.id, {
+    if (previous && !source.file) {
+      sources.set(source.id, withEarliestSourceTime(previous, source));
+      return;
+    }
+    sources.set(source.id, withEarliestSourceTime({
       ...source,
       origin: previous && provenance[previous.origin] > provenance[source.origin] ? previous.origin : source.origin,
       itemId: previous?.itemId || source.itemId,
       ...(source.file ? { file: { ...previous?.file, ...source.file } } : {}),
-    });
+    }, previous));
   };
   for (const item of items) {
     let parsed = itemCache.get(item);

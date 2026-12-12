@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, mergeItems, type Child, type Item, type Page, type Session } from "./api";
-import { collectSources, type SessionSource } from "./sessionSources";
+import { collectSources, withEarliestSourceTime, type SessionSource } from "./sessionSources";
 import { FAMILY_CHANGES_ID, familyRunId, runChanges, type RunChanges } from "./changes";
 import type { SessionResources } from "./components/SessionView";
 
@@ -73,7 +73,7 @@ export function useFamilyResources({ rootId, children, sessions, known, enabled 
         const page = await api<Page>(`/api/sessions/${encodeURIComponent(id)}/sources${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, undefined, controller.signal);
         if (controller.signal.aborted) return;
         if (entry.source && entry.source !== page.source) { entry.sources.clear(); entry.items = []; entry.latestIds.clear(); entry.loaded = false; }
-        for (const source of collectSources(page.items)) entry.sources.set(source.id, source);
+        for (const source of collectSources(page.items)) entry.sources.set(source.id, withEarliestSourceTime(source, entry.sources.get(source.id)));
         entry.items = mergeItems(entry.items, page.items, Boolean(cursor));
         if (!cursor) entry.knownRunsAtFetch = known[id]?.runs;
         // A latest page without overlap leaves a gap before the saved history cursor.
@@ -122,7 +122,7 @@ export function useFamilyResources({ rootId, children, sessions, known, enabled 
     const result: FamilySource[] = [];
     for (const id of [rootId, ...ids]) {
       const values = new Map(state.entries.get(id)?.sources);
-      for (const source of known[id]?.sources ?? []) values.set(source.id, source);
+      for (const source of known[id]?.sources ?? []) values.set(source.id, withEarliestSourceTime(source, values.get(source.id)));
       const sessionName = childById.get(id)?.name ?? sessionById.get(id)?.title;
       for (const source of values.values()) result.push({ ...source, id: `${id}:${source.id}`, sessionId: id, sessionName });
     }

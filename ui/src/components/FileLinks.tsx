@@ -40,6 +40,13 @@ export function fileLinkName(href: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+export async function resolveFilePreview(reference: FileReference, href: string, signal: AbortSignal): Promise<Artifact> {
+  const artifact = await api<Artifact>(`/api/sessions/${encodeURIComponent(reference.sessionId)}/files/preview`, {
+    item_id: reference.itemId, href, document_id: reference.documentId, document_path: reference.documentPath,
+  }, signal);
+  return { ...artifact, source_path: artifact.source_path || sourcePath(href) };
+}
+
 export function FileLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
   const reference = useContext(Reference);
   const [open, setOpen] = useState(false);
@@ -54,8 +61,8 @@ export function FileLink({ href, title, children }: { href: string; title?: stri
     const controller = new AbortController(); request.current = controller;
     setFile(null); setError(""); setOpen(true);
     try {
-      const artifact = await api<Artifact>(`/api/sessions/${encodeURIComponent(reference.sessionId)}/files/preview`, { item_id: reference.itemId, href, document_id: reference.documentId, document_path: reference.documentPath }, controller.signal);
-      if (!controller.signal.aborted) setFile({ ...artifact, source_path: artifact.source_path || sourcePath(href) });
+      const artifact = await resolveFilePreview(reference, href, controller.signal);
+      if (!controller.signal.aborted) setFile(artifact);
     } catch (failure) { if (!controller.signal.aborted) setError((failure as Error).message); }
   };
   if (!reference || !isLocalFileLink(href)) return <a href={href} title={title} target="_blank" rel="noreferrer">{children}</a>;

@@ -59,6 +59,17 @@ test("Markdown section links scroll within the preview instead of opening anothe
 
 const screenshot = { ...file, id: "screenshot", name: "screenshot.png", kind: "image", mime: "image/png", content_url: "/api/artifacts/screenshot/content" };
 
+function mediaLimits(frame: HTMLElement, width: number, height: number, gutter = 0) {
+  const bounds = { width, height };
+  Object.defineProperties(frame.querySelector(".file-preview-media-limits")!, {
+    offsetWidth: { get: () => bounds.width },
+    offsetHeight: { get: () => bounds.height },
+    clientWidth: { get: () => bounds.width - gutter },
+    clientHeight: { get: () => bounds.height - gutter },
+  });
+  return bounds;
+}
+
 test("the viewport magnifier remains available while panning the full-size image", () => {
   render(<FilePreview file={screenshot} close={vi.fn()} />);
   const viewport = screen.getByRole("region", { name: "Image preview" });
@@ -69,7 +80,7 @@ test("the viewport magnifier remains available while panning the full-size image
     scrollWidth: { value: 1800 }, scrollHeight: { value: 900 },
   });
   const frame = viewport.parentElement!;
-  vi.spyOn(frame.querySelector(".file-preview-media-fit-size")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 450));
+  mediaLimits(frame, 900, 450);
   fireEvent.load(element);
 
   const magnifier = screen.getByRole("button", { name: "View image at actual size" });
@@ -116,19 +127,22 @@ test("actual size stays selected when a tall image fits the expanded width", () 
   const frame = viewport.parentElement!;
   const element = screen.getByRole("img", { name: screenshot.name });
   Object.defineProperties(element, { naturalWidth: { value: 1800 }, naturalHeight: { value: 2700 } });
-  const fitBounds = vi.spyOn(frame.querySelector(".file-preview-media-fit-size")!, "getBoundingClientRect")
-    .mockReturnValue(new DOMRect(0, 0, 400, 600));
+  const bounds = mediaLimits(frame, 1802, 600, 20);
   fireEvent.load(element);
   fireEvent.click(screen.getByRole("button", { name: "View image at actual size" }));
   expect(frame.hasAttribute("data-actual-size")).toBe(true);
-  expect(frame.style.getPropertyValue("--media-height")).toBe("2700px");
+  expect(viewport.hasAttribute("data-scroll-x")).toBe(false);
+  expect(viewport.hasAttribute("data-scroll-y")).toBe(true);
+  expect(frame.style.getPropertyValue("--media-zoom-width")).toBe("1782px");
+  expect(frame.style.getPropertyValue("--media-vertical-gutter")).toBe("20px");
 
-  vi.spyOn(viewport.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1800, 600));
+  bounds.width = 1850;
   act(() => resize());
+  expect(frame.style.getPropertyValue("--media-zoom-width")).toBe("1800px");
   expect(frame.hasAttribute("data-actual-size")).toBe(true);
   expect(screen.getByRole("button", { name: "Fit image to window" })).toBeTruthy();
 
-  fitBounds.mockReturnValue(new DOMRect(0, 0, 1800, 2700));
+  bounds.height = 2700;
   act(() => resize());
   expect(frame.hasAttribute("data-actual-size")).toBe(false);
   expect(screen.queryByRole("button", { name: "Fit image to window" })).toBeNull();
@@ -139,7 +153,7 @@ test("an image that already fits opens at its natural size and can open in a new
   const viewport = screen.getByRole("region", { name: "Image preview" });
   const element = screen.getByRole("img", { name: screenshot.name });
   Object.defineProperties(element, { naturalWidth: { value: 120 }, naturalHeight: { value: 70 } });
-  vi.spyOn(viewport.parentElement!.querySelector(".file-preview-media-fit-size")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 120, 70));
+  mediaLimits(viewport.parentElement!, 700, 550, 20);
   fireEvent.load(element);
 
   expect(screen.queryByRole("button", { name: "View image at actual size" })).toBeNull();

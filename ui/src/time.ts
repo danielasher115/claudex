@@ -13,13 +13,14 @@ export function timestamp(value: unknown): number | null {
 }
 
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const formats = new Map<string, { clock: Intl.DateTimeFormat; exact: Intl.DateTimeFormat; day: Intl.DateTimeFormat }>();
+const formats = new Map<string, { clock: Intl.DateTimeFormat; exact: Intl.DateTimeFormat; short: Intl.DateTimeFormat; day: Intl.DateTimeFormat }>();
 function formatters(zone = localZone) {
   let cached = formats.get(zone);
   if (!cached) {
     cached = {
       clock: new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone }),
       exact: new Intl.DateTimeFormat("en-GB", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZoneName: "short", timeZone: zone }),
+      short: new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone }),
       day: new Intl.DateTimeFormat("en-GB", { year: "numeric", month: "short", day: "numeric", timeZone: zone }),
     };
     formats.set(zone, cached);
@@ -35,6 +36,10 @@ export function localTime(value: unknown, zone?: string): string {
 export function exactTime(value: unknown, zone?: string): string {
   const at = timestamp(value);
   return at === null ? "Time unavailable" : formatters(zone).exact.format(at);
+}
+
+export function shortDateTime(value: number, zone?: string): string {
+  return formatters(zone).short.format(value);
 }
 
 export function timeSeparator(value: unknown, previous: unknown, zone?: string): string | null {

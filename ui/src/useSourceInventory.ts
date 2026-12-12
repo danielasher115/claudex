@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Child, type Page, type Session } from "./api";
-import { collectSources, type SessionSource } from "./sessionSources";
+import { collectSources, withEarliestSourceTime, type SessionSource } from "./sessionSources";
 import type { FamilySource } from "./useFamilyResources";
 
 interface Scan {
@@ -75,7 +75,9 @@ export function useSourceInventory(sessionId: string | undefined, children: Chil
           const overlap = scan.earlierHead && page.items.some(item => item.id === scan.earlierHead);
           scan.headItem ??= page.items.at(-1)?.id;
           for (const source of found) {
-            if (!scan.cursor || !scan.sources.has(source.id)) scan.sources.set(source.id, source);
+            const previous = scan.sources.get(source.id);
+            const preferred = scan.cursor ? previous : undefined;
+            scan.sources.set(source.id, preferred ? withEarliestSourceTime(preferred, source) : withEarliestSourceTime(source, previous));
           }
           const next = page.next_cursor;
           if (next && (next === scan.cursor || scan.visited.has(next))) {

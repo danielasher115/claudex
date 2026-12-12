@@ -23,20 +23,21 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: clip;
 }
 
 .file-preview-media-viewport[data-actual-size] {
-  /* Allow room for classic scrollbars when only one axis overflows. */
-  width: min(calc(var(--media-width) + 10px), var(--media-width-limit));
+  width: min(calc(var(--media-zoom-width) + var(--media-vertical-gutter)), var(--media-width-limit));
   min-width: 100%;
-  height: min(calc(var(--media-height) + 10px), var(--media-height-limit));
+  height: min(calc(var(--media-zoom-height) + var(--media-horizontal-gutter)), var(--media-height-limit));
 }
 
-.file-preview-media-fit-size {
+.file-preview-media-limits {
   position: absolute;
   inset: 0 auto auto 0;
-  width: var(--media-fit-width);
-  height: var(--media-fit-height);
+  width: var(--media-width-limit);
+  height: var(--media-height-limit);
+  overflow: scroll;
   visibility: hidden;
 }
 
@@ -48,8 +49,10 @@
 
 .file-preview-media-viewport[data-actual-size] > .file-preview-media-scroll {
   flex: 1;
-  overflow: auto;
 }
+
+.file-preview-media-scroll[data-scroll-x] { overflow-x: auto; }
+.file-preview-media-scroll[data-scroll-y] { overflow-y: auto; }
 
 .file-preview-media-scroll:focus-visible {
   outline: 2px solid var(--faint);
@@ -88,11 +91,12 @@
 .file-preview-image:disabled { cursor: default; }
 
 .file-preview-media-stage > .file-preview-image[data-actual-size] {
-  width: var(--media-width);
-  max-width: none;
-  height: var(--media-height);
+  width: var(--media-zoom-width);
+  height: var(--media-zoom-height);
   cursor: grab;
 }
+
+.file-preview-media-scroll[data-scroll-x] .file-preview-image[data-actual-size] { max-width: none; }
 
 .file-preview-media-stage > .file-preview-image[data-dragging] { cursor: grabbing; }
 
@@ -106,7 +110,7 @@
 .file-preview-image-magnifier {
   position: absolute;
   inset-block-start: 8px;
-  inset-inline-end: 18px;
+  inset-inline-end: calc(8px + var(--media-vertical-gutter));
   display: grid;
   place-items: center;
   width: 32px;
@@ -129,3 +133,20 @@
 @media (max-width: 600px) {
   .modal.file-preview.file-preview-media[open] { --media-margin: 8px; }
 }
+
+.file-preview-navigation {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.file-preview-navigation output {
+  min-width: 38px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-preview-navigation [aria-disabled="true"] { opacity: 0.35; }
