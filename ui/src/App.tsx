@@ -8,7 +8,7 @@ import { Launch } from "./components/Launch";
 import { Select } from "./components/Select";
 import { Models } from "./components/Models";
 import { ActivityLine } from "./components/Activity";
-import { orderSessions } from "./sessionOrder";
+import { useSessionFeed } from "./useSessionFeed";
 import { PlanUsage } from "./components/PlanUsage";
 
 function saved<T>(key: string, fallback: T): T {
@@ -16,8 +16,7 @@ function saved<T>(key: string, fallback: T): T {
 }
 
 export function App() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [error, setError] = useState("");
+  const { snapshot, error, refresh } = useSessionFeed();
   const [selected, setSelected] = useState<string | null>(() => location.pathname.match(/^\/sessions\/(.+)$/)?.[1] ?? null);
   const [query, setQuery] = useState("");
   const [source, setSource] = useState(() => localStorage.getItem("session-source") ?? "claude");
@@ -34,24 +33,6 @@ export function App() {
   const [dialog, setDialog] = useState<"setup" | "help" | "launch" | "models" | null>(null);
   const [launchParent, setLaunchParent] = useState<Session | undefined>();
   const search = useRef<HTMLInputElement>(null);
-  const positions = useRef<ReturnType<typeof orderSessions>["positions"]>(new Map());
-  const acceptSnapshot = useCallback((data: Snapshot) => {
-    const ordered = orderSessions(data.sessions, positions.current);
-    positions.current = ordered.positions;
-    setSnapshot({ ...data, sessions: ordered.sessions }); setError("");
-  }, []);
-  const refresh = useCallback(() => api<Snapshot>("/api/sessions").then(acceptSnapshot).catch(e => setError(e.message)), [acceptSnapshot]);
-  useEffect(() => {
-    const events = new EventSource("/api/events");
-    let stopped = false;
-    events.onmessage = event => {
-      if (stopped) return;
-      if (event.data === "refresh") { void refresh(); return; }
-      try { acceptSnapshot(JSON.parse(event.data)); } catch { setError("Could not read a live update. Reconnecting..."); }
-    };
-    events.onerror = () => setError("Connection interrupted. Your drafts are saved. Reconnecting...");
-    return () => { stopped = true; events.close(); };
-  }, [refresh]);
   useEffect(() => { document.documentElement.classList.toggle("dark", dark); localStorage.setItem("theme", dark ? "dark" : "light"); }, [dark]);
   useEffect(() => { localStorage.setItem("session-source", source); }, [source]);
   useEffect(() => { localStorage.setItem("session-sidebar-view", sidebarView); }, [sidebarView]);

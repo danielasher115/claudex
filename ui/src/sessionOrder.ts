@@ -4,9 +4,10 @@ interface RunPosition { running: boolean; turnId: string | null; startedAt: numb
 
 export function orderSessions(sessions: Session[], previous: Map<string, RunPosition>, now = Date.now() / 1000) {
   const positions = new Map<string, RunPosition>();
-  const promotions: { id: string; at: number; index: number }[] = [];
-  let latest = Math.max(now, ...Array.from(previous.values(), value => value.position));
-  sessions.forEach((session, index) => {
+  const promotions: { id: string; at: number }[] = [];
+  let latest = now;
+  for (const position of previous.values()) latest = Math.max(latest, position.position);
+  for (const session of sessions) {
     const before = previous.get(session.id);
     const running = session.status === "active" || session.status === "unavailable" && Boolean(before?.running);
     const startedAt = session.activity?.turn_started_at ?? null;
@@ -25,10 +26,10 @@ export function orderSessions(sessions: Session[], previous: Map<string, RunPosi
     const position = before?.position ?? ((!running ? completedAt : null) ?? startedAt ?? session.created_at ?? session.updated_at);
     positions.set(session.id, { running, turnId, startedAt: olderTurn ? before!.startedAt : startedAt ?? before?.startedAt ?? null, position, awaitingTurn });
     if (newRun || finishedRun || unseenRun || missedRun) {
-      promotions.push({ id: session.id, at: running ? (awaitingTurn ? session.updated_at : startedAt ?? session.updated_at) : completedAt ?? session.updated_at, index });
+      promotions.push({ id: session.id, at: running ? (awaitingTurn ? session.updated_at : startedAt ?? session.updated_at) : completedAt ?? session.updated_at });
     }
-  });
-  promotions.sort((a, b) => a.at - b.at || b.index - a.index).forEach(event => { positions.get(event.id)!.position = ++latest; });
+  }
+  promotions.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)).forEach(event => { positions.get(event.id)!.position = ++latest; });
   const ordered = [...sessions].sort((a, b) => {
     const left = positions.get(a.id)!, right = positions.get(b.id)!;
     return Number(right.running) - Number(left.running) || right.position - left.position || b.id.localeCompare(a.id);

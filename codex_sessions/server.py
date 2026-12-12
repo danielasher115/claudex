@@ -3,7 +3,6 @@ import asyncio
 import json
 import secrets
 import sys
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from .rpc import RpcError
 from .file_links import FileLinkError
 from .context_usage import ContextUsage
 from .account_usage import AccountUsageError
+from .session_stream import session_events
 
 
 def source_items(items, *, include_changes=True):
@@ -193,20 +193,9 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
             return JSONResponse({"error": str(exc)}, 503)
 
     async def events(request):
-        async def stream():
-            previous = None
-            heartbeat = time.monotonic()
-            while not await request.is_disconnected():
-                snapshot = json.dumps(await service.sessions(), separators=(",", ":"))
-                if snapshot != previous:
-                    yield f"data: {snapshot}\n\n"
-                    previous = snapshot
-                    heartbeat = time.monotonic()
-                elif time.monotonic() - heartbeat > 15:
-                    yield ": heartbeat\n\n"
-                    heartbeat = time.monotonic()
-                await asyncio.sleep(2)
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        stream = session_events(service.sessions, request.is_disconnected)
+        return StreamingResponse(stream, media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     static = Path(__file__).parent / "static"
 

@@ -3,16 +3,18 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { Session, Snapshot } from "./api";
 
-let events: { onmessage?: (event: { data: string }) => void };
+let events: EventTarget & { onmessage?: (event: { data: string }) => void; onerror?: () => void };
 let sessions: Session[];
 const publish = () => act(() => events.onmessage?.({ data: JSON.stringify({ sessions, connection: { connected: true, error: null, home: "/test/.codex", socket: "/test/socket" } } satisfies Snapshot) }));
+const changes = (data: { changed?: Session[]; removed?: string[]; connection?: Snapshot["connection"] }) =>
+  act(() => events.dispatchEvent(new MessageEvent("sessions-changed", { data: JSON.stringify(data) })));
 const titles = () => within(screen.getByRole("navigation", { name: "Sessions" })).getAllByRole("button").filter(button => button.title.startsWith("Run ")).map(button => button.title);
 
 beforeEach(() => {
   localStorage.clear(); history.replaceState(null, "", "/");
   const base: Session = { id: "old", title: "Run active", preview: "queue", cwd: "/repos/platform", model: "codex", source: "claude", origin: "mcp", status: "active", flags: [], created_at: 1, updated_at: 10, archived: false, can_send: true, reason: null, revision: "one", messages: [] };
   sessions = [base, { ...base, id: "new", title: "Run newest", status: "idle", created_at: 30, updated_at: 130 }, { ...base, id: "middle", title: "Run middle", cwd: "/repos/desktop", status: "idle", created_at: 20, updated_at: 200 }, { ...base, id: "external", title: "Run external", source: "desktop", status: "idle", created_at: 40, updated_at: 40 }];
-  vi.stubGlobal("EventSource", class { onmessage?: (event: { data: string }) => void; constructor() { events = this; } close() {} });
+  vi.stubGlobal("EventSource", class extends EventTarget { onmessage?: (event: { data: string }) => void; onerror?: () => void; constructor() { super(); events = this; } close() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   HTMLElement.prototype.showPopover = vi.fn();
   HTMLElement.prototype.hidePopover = vi.fn();
@@ -94,17 +96,29 @@ test("running rows move only when a new run starts, and finished rows move below
   fireEvent.click(screen.getByRole("button", { name: "Recent" }));
   expect(titles()).toEqual(["Run newest", "Run active", "Run history", "Run middle"]);
   sessions = sessions.map(session => session.id === "old" ? { ...session, updated_at: 500 } : session);
-  publish();
+  changes({ changed: sessions.filter(session => session.id === "old") });
   expect(titles()).toEqual(["Run newest", "Run active", "Run history", "Run middle"]);
   sessions = sessions.map(session => session.id === "middle" ? { ...session, status: "active", updated_at: 600 } : session);
-  publish();
+  changes({ changed: sessions.filter(session => session.id === "middle") });
   expect(titles()).toEqual(["Run middle", "Run newest", "Run active", "Run history"]);
   sessions = sessions.map(session => session.id === "new" ? { ...session, status: "idle", updated_at: 700 } : session);
-  publish();
+  changes({ changed: sessions.filter(session => session.id === "new") });
   expect(titles()).toEqual(["Run middle", "Run active", "Run newest", "Run history"]);
   sessions = sessions.map(session => session.id === "old" ? { ...session, updated_at: 900 } : session);
-  publish();
+  changes({ changed: sessions.filter(session => session.id === "old") });
   expect(titles()).toEqual(["Run middle", "Run active", "Run newest", "Run history"]);
+  const added = { ...sessions[0], id: "added", title: "Run just launched", updated_at: 1100 };
+  changes({ changed: [added], removed: ["history"] });
+  expect(titles()).toEqual(["Run just launched", "Run middle", "Run active", "Run newest"]);
+  changes({ connection: { connected: false, error: "Offline", home: "/test/.codex", socket: "/test/socket" } });
+  expect(screen.getByText("Codex disconnected")).toBeTruthy();
+  expect(titles()).toEqual(["Run just launched", "Run middle", "Run active", "Run newest"]);
+
+  act(() => events.onerror?.());
+  sessions = [added, ...sessions.filter(session => session.id !== "history").reverse()];
+  publish();
+  expect(screen.queryByText(/Connection interrupted/)).toBeNull();
+  expect(titles()).toEqual(["Run just launched", "Run middle", "Run active", "Run newest"]);
 });
 
 test("nested agents stay in their root chat while pins, search, status and missing roots remain discoverable", () => {

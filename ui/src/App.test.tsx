@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import type { Session, Snapshot } from "./api";
 
-let eventSource: { onmessage?: (event: { data: string }) => void };
+let eventSource: EventTarget & { onmessage?: (event: { data: string }) => void; onerror?: () => void };
 let session: Session;
 let request: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 const snapshot = (): Snapshot => ({ sessions: [session], connection: { connected: true, error: null, home: "/test/.codex", socket: "/test/socket" } });
@@ -12,7 +12,7 @@ const response = (data: unknown) => new Response(JSON.stringify(data), { status:
 beforeEach(() => {
   localStorage.clear(); history.replaceState(null, "", "/");
   session = { id: "a", title: "Investigate queue delivery", preview: "Queue delivery", cwd: "/repos/platform", model: "codex", source: "claude", origin: "mcp", status: "idle", flags: [], created_at: 1, updated_at: 1, archived: false, can_send: true, reason: null, revision: "one", messages: [] };
-  vi.stubGlobal("EventSource", class { onmessage?: (event: { data: string }) => void; constructor() { eventSource = this; } close() {} });
+  vi.stubGlobal("EventSource", class extends EventTarget { onmessage?: (event: { data: string }) => void; onerror?: () => void; constructor() { super(); eventSource = this; } close() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   HTMLElement.prototype.scrollIntoView = vi.fn();
   request = vi.fn(async (url: string) => {
@@ -53,12 +53,15 @@ test("live updates coalesce while a slow conversation request completes", async 
     if (url.endsWith("/view")) return Promise.resolve(response({ session, history: { items: [{ id: "slow", type: "agentMessage", text: "Slow response completed" }], next_cursor: null, source: "codex", warning: null } }));
     return original(url, init);
   });
+  const publish = () => act(() => eventSource.dispatchEvent(new MessageEvent("sessions-changed", {
+    data: JSON.stringify({ changed: [session] }),
+  })));
   session = { ...session, revision: "two" };
-  act(() => eventSource.onmessage?.({ data: JSON.stringify(snapshot()) }));
+  publish();
   await waitFor(() => expect(signal).toBeTruthy());
   for (const revision of ["three", "four"]) {
     session = { ...session, revision };
-    act(() => eventSource.onmessage?.({ data: JSON.stringify(snapshot()) }));
+    publish();
   }
   expect(signal!.aborted).toBe(false);
   expect(request.mock.calls.filter(([url]) => url.endsWith("/view"))).toHaveLength(2);

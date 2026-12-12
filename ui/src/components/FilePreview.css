@@ -42,12 +42,13 @@
 
 .file-preview-media-scroll {
   min-height: 0;
-  overflow: auto;
+  overflow: clip;
   overscroll-behavior: contain;
 }
 
 .file-preview-media-viewport[data-actual-size] > .file-preview-media-scroll {
   flex: 1;
+  overflow: auto;
 }
 
 .file-preview-media-scroll:focus-visible {
@@ -59,6 +60,7 @@
   display: flex;
   flex-direction: column;
   width: var(--media-fit-width);
+  max-width: 100%;
   min-width: 100%;
   height: var(--media-fit-height);
   background: var(--code);
@@ -72,7 +74,8 @@
 .file-preview-media-stage > :is(.file-preview-image, video) {
   flex: none;
   width: var(--media-fit-width);
-  max-width: none;
+  max-width: 100%;
+  height: 100%;
   margin: auto;
 }
 
@@ -86,6 +89,8 @@
 
 .file-preview-media-stage > .file-preview-image[data-actual-size] {
   width: var(--media-width);
+  max-width: none;
+  height: var(--media-height);
   cursor: grab;
 }
 
@@ -93,6 +98,8 @@
 
 .file-preview-image img {
   width: 100%;
+  height: 100%;
+  object-fit: contain;
   pointer-events: none;
 }
 
