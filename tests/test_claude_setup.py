@@ -37,14 +37,13 @@ def test_hook_cli_ignores_unrelated_tools_without_reading_context(tmp_path):
     assert json.loads(result.stdout) == {}
 
 
-def test_installed_matcher_covers_every_supported_caller_server_alias(tmp_path):
+def test_installed_matcher_targets_only_claudex_launch(tmp_path):
     settings = tmp_path / 'settings.json'
     install(tmp_path / 'data', settings)
     matcher = json.loads(settings.read_text())['hooks']['PreToolUse'][0]['matcher']
-    for server in ('codex', 'codex-agents', 'codex_agents', 'codex-sessions', 'codex_sessions'):
-        for tool in ('agents_launch', 'codex'):
-            assert re.fullmatch(matcher, f'mcp__{server}__{tool}')
-    assert not re.fullmatch(matcher, 'mcp__other__agents_launch')
+    assert re.fullmatch(matcher, 'mcp__claudex__agents_launch')
+    for name in ('mcp__codex__agents_launch', 'mcp__claudex__codex', 'mcp__claudex__agents_send', 'mcp__other__agents_launch'):
+        assert not re.fullmatch(matcher, name)
 
 
 def test_reinstall_migrates_legacy_exporters_without_losing_unrelated_hooks(tmp_path):
@@ -98,7 +97,7 @@ def test_installed_hook_uses_direct_execution_with_safe_argument_boundaries(tmp_
 def test_install_copies_packaged_skill_under_selected_settings_root_and_is_idempotent(tmp_path):
     settings = tmp_path / 'claude-config' / 'settings.json'
     first = install(tmp_path / 'data', settings)
-    skill = settings.parent / 'skills' / 'codex-agents' / 'SKILL.md'
+    skill = settings.parent / 'skills' / 'claudex' / 'SKILL.md'
     assert first['skill'] == skill
     assert first['skill_changed'] is True
     assert skill.read_bytes() == SKILL_PATH.read_bytes()
@@ -112,8 +111,8 @@ def test_install_copies_packaged_skill_under_selected_settings_root_and_is_idemp
 def test_reinstall_updates_skill_when_hook_is_current_and_preserves_custom_contents(tmp_path, monkeypatch):
     settings = tmp_path / 'settings.json'
     install(tmp_path / 'data', settings)
-    skill = tmp_path / 'skills' / 'codex-agents' / 'SKILL.md'
-    custom = b'---\nname: codex-agents\n---\nMy custom workflow\n'
+    skill = tmp_path / 'skills' / 'claudex' / 'SKILL.md'
+    custom = b'---\nname: claudex\n---\nMy custom workflow\n'
     skill.write_bytes(custom)
     monkeypatch.setattr('codex_sessions.claude_setup.read_skill', lambda: 'Updated packaged skill\n')
 
@@ -141,7 +140,7 @@ def test_install_rejects_linked_skill_directory_before_changing_settings(tmp_pat
     (external / 'SKILL.md').write_text('Keep custom skill\n')
     skills = tmp_path / 'skills'
     skills.mkdir()
-    (skills / 'codex-agents').symlink_to(external, target_is_directory=True)
+    (skills / 'claudex').symlink_to(external, target_is_directory=True)
 
     with pytest.raises(ValueError, match='linked'):
         install(tmp_path / 'data', settings)
@@ -156,6 +155,6 @@ def test_install_cli_reports_hook_and_skill_in_selected_claude_config(tmp_path, 
                             text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert str(tmp_path / 'claude' / 'settings.json') in result.stdout
-    skill = tmp_path / 'claude' / 'skills' / 'codex-agents' / 'SKILL.md'
+    skill = tmp_path / 'claude' / 'skills' / 'claudex' / 'SKILL.md'
     assert str(skill) in result.stdout
     assert skill.read_bytes() == SKILL_PATH.read_bytes()

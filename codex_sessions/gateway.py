@@ -192,7 +192,7 @@ class Gateway:
                 self.thread_lifecycle.available(agent_rows[session_id])
             if online and status in ("idle", "notLoaded") and session_id in agent_rows and not agent_rows[session_id]["turn_id"] and self.thread_lifecycle.failure(session_id):
                 status = "failed"
-            external = status in ("notLoaded", "unavailable") and row.get("source") == "mcp" and self.history.external_busy(row)
+            external = status in ("notLoaded", "unavailable") and row.get("source") == "mcp" and await asyncio.to_thread(self.history.external_busy, row)
             source = "claude" if session_id in managed or row.get("source") == "mcp" else "codex"
             sessions.append({
                 "id": session_id,
@@ -366,10 +366,7 @@ class Gateway:
                     raise RpcError(f"Cannot load this history page: {exc}") from exc
         row = self.history.find(session_id)
         before = cursor.removeprefix("record:") if cursor else None
-        if inventory:
-            result = await asyncio.to_thread(self.history.page, row, before, cache=False)
-        else:
-            result = self.history.page(row, before)
+        result = await asyncio.to_thread(self.history.page, row, before)
         for entry in result["items"]:
             record = entry.get("record", entry)
             kind = record.get("type")

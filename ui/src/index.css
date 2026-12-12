@@ -305,7 +305,6 @@ body {
   .message-assistant { @apply py-1; }
   .tool-card { @apply my-2 overflow-hidden rounded-lg border bg-panel; scroll-margin-block: 24px; }
   .tool-output { @apply max-h-96 overflow-auto whitespace-pre-wrap break-words pr-8 font-mono text-xs leading-relaxed; }
-  .earlier-button { @apply mx-auto mb-4 mt-2 flex items-center justify-center gap-2 rounded-lg border border-line px-4 py-2 text-[11px] text-faint hover:bg-hover; }
   .jump-latest { @apply absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-panel px-3 py-2 text-[11px] shadow-sm hover:bg-hover; }
   .composer-area { @apply shrink-0 bg-surface pb-4 pt-2; }
   .context-tooltip { max-width: calc(100vw - 16px); }

@@ -89,7 +89,7 @@ def test_cancel_targets_exact_turn_and_disconnect_never_becomes_completion():
     async def check():
         gateway = Gateway()
         tasks = Tasks(gateway)
-        started = await tasks.start("codex", {"prompt": "work"})
+        started = await tasks.start("agents_launch", {"prompt": "work"})
         await tasks.cancel(started["taskId"])
         assert ("agents.cancel", {"thread_id": THREAD, "turn_id": TURN}) in gateway.calls
         assert (await tasks.get(started["taskId"]))["status"] == "cancelled"
@@ -104,7 +104,7 @@ def test_cancel_targets_exact_turn_and_disconnect_never_becomes_completion():
 def test_uncertain_delivery_is_an_explicit_error_and_is_not_replayed():
     async def check():
         gateway = Gateway()
-        task = await Tasks(gateway).start("codex-reply", {"threadId": THREAD, "prompt": "Continue"})
+        task = await Tasks(gateway).start("agents_send", {"thread_id": THREAD, "text": "Continue"})
         gateway.messages[0].update(status="uncertain", error="Acknowledgment lost")
         failed = await Tasks(gateway).get(task["taskId"])
         assert failed["status"] == "failed"

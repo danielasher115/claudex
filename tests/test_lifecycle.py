@@ -123,23 +123,28 @@ def test_named_address_uses_available_backend_and_clients_discover_it_after_rest
     try:
         started = cli(tmp_path, "start", "--address-port", address_port, "--home", tmp_path / "home")
         assert started.returncode == 0, started.stderr
-        assert f"http://codex.localhost:{address_port}" in started.stdout
+        assert f"http://claudex.localhost:{address_port}" in started.stdout
         state = json.loads((tmp_path / "data" / "server.json").read_text())
         backend_port = state["port"]
         assert backend_port != address_port
-        with httpx.Client(base_url=f"http://127.0.0.1:{address_port}", headers={"host": f"codex.localhost:{address_port}"}, trust_env=False) as browser:
+        with httpx.Client(base_url=f"http://127.0.0.1:{address_port}", headers={"host": f"claudex.localhost:{address_port}"}, trust_env=False) as browser:
             assert browser.get("/").status_code == 200
             setup = browser.get("/api/setup").json()
-            assert "--port" not in setup["config"]["mcpServers"]["codex"]["args"]
+            assert set(setup["config"]["mcpServers"]) == {"claudex"}
+            assert "--port" not in setup["config"]["mcpServers"]["claudex"]["args"]
+            assert browser.get("/", headers={"host": f"codex.localhost:{address_port}"}).status_code == 400
             rejected = browser.post("/api/sessions/missing/stop", headers={"origin": "http://foreign.example"}, json={})
             assert rejected.status_code == 403
+        with httpx.Client(base_url=f"http://127.0.0.1:{backend_port}", trust_env=False) as browser:
+            assert browser.get("/", headers={"host": f"claudex.localhost:{backend_port}"}).status_code == 200
+            assert browser.get("/", headers={"host": f"codex.localhost:{backend_port}"}).status_code == 400
         # Exercise the same client used by old MCP configurations with a stale explicit port.
         from codex_sessions.client import call
         result = call("protocol.guide", {}, 8766, tmp_path / "data")
         assert result
         restarted = cli(tmp_path, "restart")
         assert restarted.returncode == 0, restarted.stderr
-        assert f"http://codex.localhost:{address_port}" in restarted.stdout
+        assert f"http://claudex.localhost:{address_port}" in restarted.stdout
         assert httpx.get(f"http://127.0.0.1:{address_port}").status_code == 200
     finally:
         cli(tmp_path, "stop")
@@ -165,25 +170,25 @@ def test_alias_attaches_to_running_server_streams_events_and_stops_with_it(tmp_p
         first = cli(tmp_path, "status").stdout.split("PID ")[1].split(")")[0]
         attached = cli(tmp_path, "route", "--address-port", address_port)
         assert attached.returncode == 0, attached.stderr
-        assert f"http://codex.localhost:{address_port}" in attached.stdout
+        assert f"http://claudex.localhost:{address_port}" in attached.stdout
         assert f"PID {first}" in cli(tmp_path, "status").stdout
         from codex_sessions.client import call
         assert call("protocol.guide", {}, 8766, tmp_path / "data")
-        with httpx.Client(base_url=f"http://127.0.0.1:{address_port}", headers={"host": f"codex.localhost:{address_port}"}, trust_env=False, timeout=3) as browser:
+        with httpx.Client(base_url=f"http://127.0.0.1:{address_port}", headers={"host": f"claudex.localhost:{address_port}"}, trust_env=False, timeout=3) as browser:
             assert browser.get("/").status_code == 200
             assert browser.get("/", headers={"host": "attacker.example"}).status_code == 400
             assert browser.post("/api/artifacts", json={}, headers={"origin": "http://attacker.example"}).status_code == 403
-            assert browser.post("/api/artifacts", json={}, headers={"origin": f"http://codex.localhost:{address_port}"}).status_code == 400
+            assert browser.post("/api/artifacts", json={}, headers={"origin": f"http://claudex.localhost:{address_port}"}).status_code == 400
             with browser.stream("GET", "/api/events") as events:
                 assert events.status_code == 200
                 assert next(events.iter_lines()).startswith("data:")
         assert cli(tmp_path, "route", "--address-port", address_port).returncode == 0
         moved = cli(tmp_path, "route", "--address-port", free_port())
         assert moved.returncode != 0
-        assert f"already attached at http://codex.localhost:{address_port}" in moved.stderr
+        assert f"already attached at http://claudex.localhost:{address_port}" in moved.stderr
         restarted = cli(tmp_path, "restart")
         assert restarted.returncode == 0, restarted.stderr
-        assert f"http://codex.localhost:{address_port}" in restarted.stdout
+        assert f"http://claudex.localhost:{address_port}" in restarted.stdout
         assert json.loads((tmp_path / "data" / "server.json").read_text())["requested_port"] == 0
         assert httpx.get(f"http://127.0.0.1:{address_port}", trust_env=False).status_code == 200
     finally:
@@ -199,8 +204,8 @@ def test_alias_attaches_to_running_server_streams_events_and_stops_with_it(tmp_p
         raise AssertionError("Local address listener remained running after its backend stopped")
 
 
-def test_singular_foreground_console_script_is_manageable(tmp_path):
-    entrypoint = tmp_path / "codex-session"
+def test_claudex_foreground_console_script_is_manageable(tmp_path):
+    entrypoint = tmp_path / "claudex"
     entrypoint.write_text("from codex_sessions.__main__ import main\nmain()\n")
     port = free_port()
     env = {**os.environ, "PYTHONPATH": str(ROOT)}

@@ -72,16 +72,11 @@ class Tasks:
 
     async def start(self, name, arguments):
         created = int(time.time() * 1000)
-        if name in ("codex", "agents_launch"):
+        if name == "agents_launch":
             receipt = await self.operation("agents.launch", arguments)
             thread_id, source_id, kind = receipt["thread_id"], receipt.get("turn_id"), "r"
         else:
-            arguments = dict(arguments)
-            thread_id = arguments.get("thread_id") or arguments.pop("threadId", None) or arguments.pop("conversationId", None)
-            arguments.pop("conversationId", None)
-            arguments["thread_id"] = thread_id
-            if "prompt" in arguments:
-                arguments["text"] = arguments.pop("prompt")
+            thread_id = arguments["thread_id"]
             receipt = await self.operation("agents.send", arguments)
             source_id, kind = receipt["id"], "m"
         if not source_id:

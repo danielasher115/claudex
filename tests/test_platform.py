@@ -10,7 +10,7 @@ import pytest
 def test_state_directory_uses_platform_conventions_and_override(monkeypatch, tmp_path):
     from codex_sessions.platform import default_data_dir
     monkeypatch.delenv("CLAUDEX_DATA_DIR", raising=False)
-    monkeypatch.delenv("CODEX_SESSIONS_DATA_DIR", raising=False)
+    monkeypatch.setenv("CODEX_SESSIONS_DATA_DIR", str(tmp_path / "legacy"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     assert default_data_dir("linux") == tmp_path / "state" / "claudex"

@@ -25,7 +25,7 @@ def test_launch_disables_only_gateway_mcp_and_uses_native_subagents(tmp_path):
     async def check():
         instance = service(tmp_path)
         instance.rpc = WorkerRuntime({'mcp_servers': {
-            'codex': {'command': 'bridge', 'args': ['mcp']},
+            'codex': {'command': 'codex', 'args': ['mcp-server']},
             'claudex': {'url': 'http://localhost/bridge'},
             'alias': {'command': '/bin/claudex', 'args': ['mcp']},
             'bridge.alias': {'command': 'claudex', 'args': ['mcp']},
@@ -35,15 +35,14 @@ def test_launch_disables_only_gateway_mcp_and_uses_native_subagents(tmp_path):
             'nested_wrapper': {'command': 'wsl.exe', 'args': ['-d', 'Ubuntu', '--exec', 'uv', 'run', 'python', '-m', 'codex_sessions', 'mcp']},
             'unrelated_wrapper': {'command': 'uv', 'args': ['run', 'python', '-m', 'other_server', 'mcp']},
             'unrelated_wrapper_arg': {'command': 'wsl.exe', 'args': ['--exec', 'other_server', '--label', 'claudex', 'mcp']},
-            'windows_alias': {'command': r'C:\Tools\codex-sessions.exe', 'args': ['mcp']},
+            'windows_alias': {'command': r'C:\Tools\claudex.exe', 'args': ['mcp']},
             'github': {'command': 'github-mcp-server', 'args': ['stdio']},
-            'native_codex': {'command': 'codex', 'args': ['mcp-server']},
             'unrelated_module_hint': {'command': 'node', 'args': ['-m', 'codex_sessions', 'mcp']},
             'similarly_named': {'command': 'claudex-helper', 'args': ['mcp']},
         }})
         before = copy.deepcopy(instance.rpc.config)
         context = {'provider': 'claude', 'instructions': [{'source': 'caller', 'text': 'Keep caller rules'}],
-                   'skills': [{'name': 'codex-agents', 'path': '/caller/codex-agents/SKILL.md'},
+                   'skills': [{'name': 'claudex', 'path': '/caller/claudex/SKILL.md'},
                               {'name': 'review', 'path': '/caller/review/SKILL.md'}]}
         await instance.protocol.launch({'prompt': 'Review', 'cwd': str(tmp_path), 'context': context,
                                         'developer-instructions': 'Keep explicit developer instructions',
@@ -51,15 +50,15 @@ def test_launch_disables_only_gateway_mcp_and_uses_native_subagents(tmp_path):
         params = instance.rpc.launched[0]
         assert not params.get('dynamicTools')
         config = params['config']
-        for name in ('codex', 'claudex', 'alias', 'bridge.alias', 'python_alias', 'windows_alias', 'wsl_alias', 'uv_alias', 'nested_wrapper'):
+        for name in ('claudex', 'alias', 'bridge.alias', 'python_alias', 'windows_alias', 'wsl_alias', 'uv_alias', 'nested_wrapper'):
             assert config['mcp_servers'][name]['enabled'] is False
-        assert not any(name in config['mcp_servers'] for name in ('github', 'native_codex', 'unrelated_module_hint', 'similarly_named', 'unrelated_wrapper', 'unrelated_wrapper_arg'))
+        assert not any(name in config['mcp_servers'] for name in ('codex', 'github', 'unrelated_module_hint', 'similarly_named', 'unrelated_wrapper', 'unrelated_wrapper_arg'))
         assert config['model_verbosity'] == 'low'
         assert instance.rpc.config == before
         instructions = params['developerInstructions']
         assert 'spawn_agent' in instructions and 'send_input' in instructions and 'wait' in instructions and 'close_agent' in instructions
         assert 'Keep explicit developer instructions' in instructions and 'Keep caller rules' in instructions
-        assert '/caller/codex-agents/SKILL.md' in instructions and '/caller/review/SKILL.md' in instructions
+        assert '/caller/claudex/SKILL.md' in instructions and '/caller/review/SKILL.md' in instructions
         assert 'agents_launch for delegation' not in instructions
         assert 'Prefer these tools for delegation' not in str(instance.rpc.starts)
         assert ('config/read', {'cwd': str(tmp_path), 'includeLayers': False}) in instance.rpc.calls
@@ -69,15 +68,15 @@ def test_launch_disables_only_gateway_mcp_and_uses_native_subagents(tmp_path):
 def test_worker_overrides_cannot_reenable_or_rename_gateway_mcp(tmp_path):
     async def check():
         instance = service(tmp_path)
-        instance.rpc = WorkerRuntime({'mcp_servers': {'codex': {'command': 'claudex', 'args': ['mcp']}}})
-        overrides = {'mcp_servers.codex.enabled': True,
+        instance.rpc = WorkerRuntime({'mcp_servers': {'claudex': {'command': 'claudex', 'args': ['mcp']}}})
+        overrides = {'mcp_servers.claudex.enabled': True,
                      'mcp_servers.alias.command': 'claudex', 'mcp_servers.alias.args': ['mcp'],
                      'mcp_servers': {'nested_alias': {'command': 'python', 'args': ['-m', 'codex_sessions', 'mcp']},
                                      'github': {'enabled': True}}}
         before = copy.deepcopy(overrides)
         await instance.protocol.launch({'prompt': 'Review', 'cwd': str(tmp_path), 'inherit_context': False, 'config': overrides})
         config = instance.rpc.launched[0]['config']
-        assert config['mcp_servers']['codex']['enabled'] is False
+        assert config['mcp_servers']['claudex']['enabled'] is False
         assert config['mcp_servers']['alias']['enabled'] is False
         assert config['mcp_servers']['nested_alias']['enabled'] is False
         assert config['mcp_servers']['github']['enabled'] is True

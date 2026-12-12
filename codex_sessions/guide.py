@@ -1,7 +1,8 @@
 from pathlib import Path
 
-SKILL_URI = "codex-sessions://skills/codex-agents"
-SKILL_PATH = Path(__file__).parent / "skills" / "codex-agents" / "SKILL.md"
+SKILL_NAME = "claudex"
+SKILL_URI = f"claudex://skills/{SKILL_NAME}"
+SKILL_PATH = Path(__file__).parent / "skills" / SKILL_NAME / "SKILL.md"
 
 
 def read_skill():

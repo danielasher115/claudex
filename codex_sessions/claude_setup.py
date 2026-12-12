@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .claude_hook import LAUNCH_TOOL
-from .guide import read_skill
+from .guide import SKILL_NAME, read_skill
 
 
 def _context_exporter(handler):
@@ -32,7 +32,7 @@ def _context_exporter(handler):
 
 
 def _install_skill(config_dir):
-    directory = config_dir / 'skills' / 'codex-agents'
+    directory = config_dir / 'skills' / SKILL_NAME
     path = directory / 'SKILL.md'
     for candidate in (directory.parent, directory, path):
         if candidate.is_symlink() or getattr(candidate, 'is_junction', lambda: False)():
@@ -77,7 +77,7 @@ def install(data_dir, settings_path=None):
             'hooks': [{'type': 'command', 'command': sys.executable,
                        'args': ['-m', 'codex_sessions', 'claude-hook', '--data-dir', str(Path(data_dir).expanduser().resolve())],
                        'timeout': 30}]}
-    backup = path.with_name(path.name + '.before-codex-context')
+    backup = path.with_name(path.name + '.before-claudex-context')
     updated = []
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get('hooks'), list):
@@ -99,7 +99,7 @@ def install(data_dir, settings_path=None):
     else:
         with os.fdopen(fd, 'w') as stream:
             stream.write(original)
-    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.codex-context-', delete=False) as stream:
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.claudex-context-', delete=False) as stream:
         temporary = Path(stream.name)
         json.dump(settings, stream, ensure_ascii=False, indent=2)
         stream.write('\n')

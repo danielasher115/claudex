@@ -61,7 +61,7 @@ class Rpc:
                     self.ws = await unix_connect(str(self.socket), uri="ws://localhost", **options)
                 self.reader = asyncio.create_task(self._read(self.ws))
                 result = await self._request("initialize", {
-                    "clientInfo": {"name": "codex_sessions", "title": "Claudex", "version": __version__},
+                    "clientInfo": {"name": "claudex", "title": "Claudex", "version": __version__},
                     "capabilities": {"experimentalApi": True},
                 })
                 if Path(result.get("codexHome", "")).resolve() != self.home.resolve():

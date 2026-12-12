@@ -98,7 +98,7 @@ def test_mcp_attach_returns_public_dashboard_url_without_launching_a_task(modern
             calls.append((method, params))
             return {'thread_id': 'existing-thread', 'status': 'active', 'attachment_mode': 'observe',
                     'dashboard_url': 'http://127.0.0.1:8766/sessions/existing-thread'}
-        bridge = Bridge(operation, dashboard_url='http://codex.localhost:8765')
+        bridge = Bridge(operation, dashboard_url='http://claudex.localhost:8765')
 
         params = {'name': 'agents_attach', 'arguments': {'thread_id': 'existing-thread'}}
         if modern:
@@ -107,7 +107,7 @@ def test_mcp_attach_returns_public_dashboard_url_without_launching_a_task(modern
         result = await bridge.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': params})
 
         data = result['result']['structuredContent']
-        assert data['dashboard_url'] == 'http://codex.localhost:8765/sessions/existing-thread'
+        assert data['dashboard_url'] == 'http://claudex.localhost:8765/sessions/existing-thread'
         assert data['attachment_mode'] == 'observe'
         assert calls == [('agents.attach', {'thread_id': 'existing-thread'})]
         assert 'taskId' not in data

@@ -28,7 +28,7 @@ def public_url(port, data_dir=None):
                 port = 80
         except (OSError, ValueError, AttributeError):
             pass
-    return "http://codex.localhost" + (f":{port}" if port != 80 else "")
+    return "http://claudex.localhost" + (f":{port}" if port != 80 else "")
 
 
 def listener(port, named=False):
@@ -76,7 +76,7 @@ def proxy_app(port):
         return StreamingResponse(chunks(), status_code=response.status_code, headers=response_headers)
 
     app = Starlette(routes=[Route("/{path:path}", forward, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])], lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["codex.localhost", "127.0.0.1", "localhost", "[::1]"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["claudex.localhost", "127.0.0.1", "localhost", "[::1]"])
     return app
 
 
@@ -133,7 +133,7 @@ async def serve_route(data_dir, port, address_port, backend_pid, backend_identit
         try:
             save_runtime(data_dir, {"pid": os.getpid(), "identity": identity(os.getpid()), "port": port, "backend_pid": backend_pid,
                          "backend_identity": backend_identity, "address_port": address_port, "public_url": public_url(address_port, data_dir)}, "route.json")
-            server = uvicorn.Server(uvicorn.Config(proxy_app(port), proxy_headers=False, timeout_graceful_shutdown=2))
+            server = uvicorn.Server(uvicorn.Config(proxy_app(port), proxy_headers=False, access_log=False, timeout_graceful_shutdown=2))
 
             async def monitor():
                 while not server.should_exit:

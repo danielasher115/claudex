@@ -116,7 +116,7 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
             path = request.url.path
             session_id = request.path_params.get("session_id")
             if path == "/api/setup":
-                return JSONResponse({"default_cwd": str(Path.home()), "config": {"mcpServers": {"codex": {"type": "stdio", "command": sys.executable,
+                return JSONResponse({"default_cwd": str(Path.home()), "config": {"mcpServers": {"claudex": {"type": "stdio", "command": sys.executable,
                     "args": ["-m", "codex_sessions", "mcp", "--data-dir", str(Path(data_dir).resolve())],
                     "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}}}}})
             if path == "/api/account/usage":
@@ -259,6 +259,6 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
         routes.append(Mount("/assets", StaticFiles(directory=static / "assets")))
     routes.append(Route("/{path:path}", index))
     app = Starlette(routes=routes, lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "codex.localhost"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "claudex.localhost"])
     app.state.service = service
     return app

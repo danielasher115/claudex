@@ -127,13 +127,13 @@ def test_unknown_session_details_are_not_found(tmp_path):
 def test_refresh_reloads_current_inventory_and_retains_recorded_parse_cache(tmp_path):
     app = instance(tmp_path)
     service = app.state.service
-    read = service.history.records
+    read = service.history.iter_records
     calls = []
     def records(row):
         import threading
         calls.append(threading.get_ident())
         return read(row)
-    service.history.records = records
+    service.history.iter_records = records
     with TestClient(app, base_url='http://localhost:8766') as client:
         assert client.get('/api/sessions/a/details').status_code == 200
         assert client.get('/api/sessions/a/details?refresh=1').status_code == 200

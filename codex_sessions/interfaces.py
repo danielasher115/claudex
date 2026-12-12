@@ -1,4 +1,4 @@
-"""The MCP tool contract and compatibility schemas for persisted worker tools."""
+"""The MCP and native worker tool contracts."""
 
 from .output import OBSERVATIONS, SELECTABLE_FIELDS
 
@@ -25,7 +25,7 @@ def tools(native=False):
     launch = {k: v for k, v in PROPERTIES.items() if not native or k != "files"}
     thread = {"thread_id": {"type": "string"}}
     operations = [
-        ("protocol_guide", "Read the bundled codex-agents skill before using this gateway: launch, model selection, attachments, context inheritance, list/attach recovery, steer versus queue, waiting, exact-task cancellation and group Stop.", {}, []),
+        ("protocol_guide", "Read the bundled Claudex skill before using this gateway: launch, model selection, attachments, context inheritance, list/attach recovery, steer versus queue, waiting, exact-task cancellation and group Stop.", {}, []),
         ("models_list", "List live Codex model IDs, recommended default, reasoning efforts, image support, and approximate Claude task-tier aliases. Call before choosing a delegated worker.", {"refresh": {"type": "boolean"}}, []),
         ("agents_launch", "Launch an asynchronous Codex agent. Returns a persistent thread_id immediately. External callers can set parent_id to inherit attachments and sandbox constraints. Workers delegate through native Codex subagents.", launch, ["prompt"]),
         ("agents_send", "Recommended: submit guidance to the current run without stopping the agent. Steering is the active default. mode=queue holds the message until current work finishes, then starts a follow-up iteration; it may wait a long time. Idle agents start a new iteration. Attach artifact IDs or files.", {**thread, "text": {"type": "string"}, "mode": SEND_MODE, "expected_turn_id": SEND_TARGET, "attachments": PROPERTIES["attachments"], **({} if native else {"files": PROPERTIES["files"]}), "request_id": PROPERTIES["request_id"]}, ["thread_id", "text"]),
@@ -49,8 +49,6 @@ def tools(native=False):
                        "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"}, "message_id": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_transcript", "description": "Read a page of recorded agent history. Pass next_cursor as cursor to load older turns.",
                        "inputSchema": {"type": "object", "properties": {**thread, "cursor": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
-        result += [{"name": "codex", "description": "Compatibility tool: launch Codex and wait for its answer. Use agents_launch for asynchronous delegation.", "inputSchema": {"type": "object", "properties": launch, "required": ["prompt"]}},
-                   {"name": "codex-reply", "description": "Compatibility tool: steer current work without stopping the agent, otherwise start an iteration, and wait for its answer. Explicit mode=queue waits for current work to finish before a follow-up iteration; this can take a long time.", "inputSchema": {"type": "object", "properties": {"threadId": {"type": "string"}, "conversationId": {"type": "string"}, "prompt": {"type": "string"}, "mode": SEND_MODE, "expected_turn_id": SEND_TARGET, "attachments": PROPERTIES["attachments"], "files": PROPERTIES["files"]}, "required": ["prompt"]}}]
     reads = {"protocol_guide", "models_list", "agents_status", "agents_attach", "agents_wait", "agents_result", "agents_children", "agents_list", "agents_transcript", "artifacts_get"}
     for tool in result:
         if tool["name"].replace("_", ".", 1) in OBSERVATIONS:

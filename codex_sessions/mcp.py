@@ -2,21 +2,20 @@ from .platform import configure_stdio
 import asyncio
 import json
 import sys
-import time
 from urllib.parse import quote
 
 from . import __version__
 from .client import call, endpoint
 from .interfaces import tools
-from .mcp_tasks import TERMINAL, Tasks, tool_result
-from .guide import read_skill, SKILL_URI
+from .mcp_tasks import Tasks, tool_result
+from .guide import SKILL_NAME, SKILL_URI, read_skill
 
 VERSION = "2026-07-28"
 TASKS = "io.modelcontextprotocol/tasks"
 LEGACY = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 INFO = {"name": "claudex", "version": __version__}
 INSTRUCTIONS = (
-    "Claudex launches and manages local Codex agents. Read protocol_guide once for the bundled codex-agents skill. "
+    "Claudex launches and manages local Codex agents. Read protocol_guide once for the bundled Claudex skill. "
     "Use models_list for actual model IDs, then agents_launch with a focused prompt/session_summary; default effort is high. "
     "Codex is not a native Claude subagent: keep inherit_context=true for normal delegation so caller rules, memories, skills and "
     "a digest-checked public transcript reference are inherited. Inspect inherited_context enabled/counts/caller identity/warnings. "
@@ -37,24 +36,10 @@ INSTRUCTIONS = (
 
 
 class Bridge:
-    def __init__(self, operation, notify=None, dashboard_url="http://127.0.0.1:8766"):
+    def __init__(self, operation, dashboard_url="http://127.0.0.1:8766"):
         self.operation = operation
-        self.notify = notify
         self.tasks = Tasks(operation, dashboard_url)
-        self.active_calls = {}
         self.mutations = {}
-
-    async def wait(self, task, progress_token=None):
-        started = time.monotonic()
-        while True:
-            task = await self.tasks.get(task["taskId"])
-            if task["status"] in TERMINAL:
-                return task["result"]
-            if self.notify and progress_token is not None:
-                self.notify({"jsonrpc": "2.0", "method": "notifications/progress",
-                             "params": {"progressToken": progress_token, "progress": time.monotonic() - started,
-                                        "message": task["statusMessage"]}})
-            await asyncio.sleep(1)
 
     async def mutate(self, request_id, name, coroutine):
         mutation = asyncio.create_task(coroutine)
@@ -63,20 +48,16 @@ class Bridge:
 
     async def cancel_request(self, request_id):
         mutation = self.mutations.get(request_id)
-        task_id = self.active_calls.get(request_id)
-        if mutation:
-            name, pending = mutation
-            receipt = await asyncio.shield(pending)
-            task_id = receipt.get("taskId") or task_id
-            if not task_id:
-                thread_id = receipt.get("thread_id")
-                if receipt.get("turn_id"):
-                    await self.operation("agents.cancel", {"thread_id": thread_id, "turn_id": receipt["turn_id"]})
-                elif name == "agents_send" and receipt.get("id"):
-                    await self.operation("agents.cancel", {"thread_id": thread_id, "message_id": receipt["id"]})
-                return
-        if task_id:
+        if not mutation:
+            return
+        name, pending = mutation
+        receipt = await asyncio.shield(pending)
+        if task_id := receipt.get("taskId"):
             await self.tasks.cancel(task_id)
+        elif turn_id := receipt.get("turn_id"):
+            await self.operation("agents.cancel", {"thread_id": receipt.get("thread_id"), "turn_id": turn_id})
+        elif name == "agents_send" and receipt.get("id"):
+            await self.operation("agents.cancel", {"thread_id": receipt.get("thread_id"), "message_id": receipt["id"]})
 
     async def handle(self, message):
         request_id = message.get("id")
@@ -111,7 +92,7 @@ class Bridge:
             elif method == "tools/list":
                 result = {"tools": tools()}
             elif method == "resources/list":
-                result = {"resources": [{"uri": SKILL_URI, "name": "codex-agents", "title": "Codex agent delegation skill", "description": "Claude Code guidance for launching, monitoring and cancelling Codex workers.", "mimeType": "text/markdown"}]}
+                result = {"resources": [{"uri": SKILL_URI, "name": SKILL_NAME, "title": "Claudex delegation skill", "description": "Claude Code guidance for launching, monitoring and cancelling Codex workers.", "mimeType": "text/markdown"}]}
             elif method == "resources/read":
                 if params.get("uri") != SKILL_URI:
                     raise ValueError("Unknown resource URI")
@@ -130,13 +111,9 @@ class Bridge:
                     raise ValueError("Unknown tool")
                 capabilities = meta.get("io.modelcontextprotocol/clientCapabilities") or {}
                 opted_in = modern and TASKS in capabilities.get("extensions", {})
-                if name in ("codex", "codex-reply") or opted_in and name in ("agents_launch", "agents_send"):
+                if opted_in and name in ("agents_launch", "agents_send"):
                     task = await self.mutate(request_id, name, self.tasks.start(name, arguments))
-                    if opted_in:
-                        result = {**task, "resultType": "task"}
-                    else:
-                        self.active_calls[request_id] = task["taskId"]
-                        result = await self.wait(task, meta.get("progressToken"))
+                    result = {**task, "resultType": "task"}
                 else:
                     operation = self.operation(name.replace("_", ".", 1), arguments)
                     data = await self.mutate(request_id, name, operation) if name in ("agents_launch", "agents_send") else await operation
@@ -159,7 +136,6 @@ class Bridge:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602 if isinstance(exc, (ValueError, TypeError, KeyError)) else -32603, "message": str(exc)}}
         finally:
-            self.active_calls.pop(request_id, None)
             self.mutations.pop(request_id, None)
 
 
@@ -174,7 +150,7 @@ def run(port, data_dir):
         cancellations = set()
         async def operation(method, params):
             return await asyncio.to_thread(call, method, params, port, data_dir)
-        bridge = Bridge(operation, emit, endpoint(port, data_dir)[1])
+        bridge = Bridge(operation, dashboard_url=endpoint(port, data_dir)[1])
         async def handle(message):
             emit(await bridge.handle(message))
         async def cancel(request_id):

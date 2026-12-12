@@ -150,7 +150,7 @@ def test_partial_legacy_records_and_unsafe_paths(tmp_path):
     history = History(tmp_path)
     result = history.page({"rollout_path": str(path)})
     assert len(result["items"]) == 2
-    assert history.records({"rollout_path": "/etc/passwd"}) == []
+    assert list(history.iter_records({"rollout_path": "/etc/passwd"})) == []
     with pytest.raises(ValueError, match="paginated"):
         history.page({"history_mode": "paginated"})
 

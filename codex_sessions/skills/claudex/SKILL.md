@@ -1,12 +1,13 @@
 ---
-name: codex-agents
+name: claudex
 description: Use when delegating work to Codex through Claudex, listing or recovering disconnected agents, attaching to an existing thread, steering or queueing follow-ups, collecting results, or cancelling tasks. Supports Claude Code callers, attachments and inherited caller context.
 ---
 
-# Codex agents
+# Claudex
 
 Launch and control local Codex workers through the connected Claudex MCP. The gateway owns durable threads and message
-receipts; the parent may continue working while delegated tasks run. Use the dashboard URL returned by the gateway; the default local address is http://codex.localhost:8765.
+receipts, so the parent may continue working while delegated tasks run. Use the dashboard URL returned by the gateway. The default
+local address is http://claudex.localhost:8765.
 
 This skill guides the external parent, including Claude Code. A launched Codex worker delegates through native Codex subagent tools
 such as `spawn_agent`, `send_input`, `wait` and `close_agent`, using the equivalents exposed by its runtime. Its worker policy takes
@@ -54,7 +55,7 @@ Instructions, skill inventories, saved memory and compatible preferences inherit
 keeps a filtered public transcript reference available for on-demand lookup. Install it once with:
 
 ```bash
-codex-session install-claude-context
+claudex install-claude-context
 ```
 
 **Codex is not a native Claude subagent.** It does not automatically know Claude's current work, conversation, decisions, or
@@ -74,9 +75,9 @@ whether inheritance was enabled. Do not claim that omitted rules, memories, skil
 If MCP returns only a task handle, call `agents_status` using the thread ID in its `_meta.codexSessions.threadId` to inspect this report.
 
 Claude reloads hook and settings changes live; keep the current conversation. Re-read this skill through `protocol_guide` after an update.
-Use `/mcp` to reconnect only the Codex MCP when server code or tool registrations need refreshing. Accepted agents keep running;
+Use `/mcp` to reconnect only the Claudex MCP when server code or tool registrations need refreshing. Accepted agents keep running;
 reconnecting the bridge does not require restarting the Claude conversation.
-The hook is scoped to this gateway's `agents_launch` and compatibility `codex` tools. It preserves the task and explicit target cwd,
+The hook is scoped to this gateway's `agents_launch` tool. It preserves the task and explicit target cwd,
 captures current user/project rules and memory, and snapshots the exact caller's public history, including an exact Claude subagent
 transcript when a subagent is the caller. It never chooses a different session by modification time. An unreadable required source
 denies that launch with a reason; `inherit_context:false` is an explicit opt-out, not a silent fallback.
@@ -143,7 +144,6 @@ current work, use `agents_steer` on its existing message handle rather than canc
 - Use `agents_transcript` with `thread_id` and then `next_cursor` as `cursor` to read older recorded history when needed.
 - Send immediate guidance with `agents_send({"thread_id":"...","text":"..."})`. **Steering is the default while the agent is active**:
   the bridge reads its current turn and binds delivery to that exact turn. An idle worker starts a new turn through the normal queue.
-  This default applies to `codex-reply` too. Reconnect an already-running Codex MCP to load the updated bridge and tool definitions.
 - To wait until the current work finishes and start a follow-up iteration, explicitly use
   `agents_send({"thread_id":"...","text":"...","mode":"queue"})`. Queue is an intentional choice that can wait a long time.
   Preserve its `message_id` and pass that to `agents_wait` or `agents_result` to target this exact follow-up.
@@ -156,8 +156,6 @@ current work, use `agents_steer` on its existing message handle rather than canc
   This preserves the message, attachments and original task handle. Do not cancel and resend the text.
   The call returns a delivery receipt; continue polling the original task or `message_id`. Inspect `mode`, `status` and `error`.
   A stale target leaves the original message queued. A failed or uncertain delivery is not retried automatically.
-
-The compatibility tools `codex` and `codex-reply` wait for a result. Prefer the asynchronous tools when the parent should keep working.
 
 ## Code Mode and efficient monitoring
 
@@ -182,7 +180,7 @@ const handles = ["saved-thread-id-1", "saved-thread-id-2"];
 const results = await Promise.allSettled(handles.map(async thread_id => {
   let result;
   for (let attempt = 0; attempt < 8; attempt++) {
-    result = parse(await tools.mcp__codex__agents_wait({
+    result = parse(await tools.mcp__claudex__agents_wait({
       thread_id, timeout_seconds: 60, fields: ["status", "report", "error", "turn_id"]
     }));
     if (!["queued", "starting", "running"].includes(result.status)) break;

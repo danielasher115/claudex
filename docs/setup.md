@@ -65,7 +65,7 @@ The gateway must be running before Claude connects. Add this server to your Clau
 ```json
 {
   "mcpServers": {
-    "codex": {
+    "claudex": {
       "command": "claudex",
       "args": ["mcp"]
     }
@@ -79,7 +79,7 @@ Use the same user state directory for `start`, `mcp`, and CLI calls. With a cust
 ```json
 {
   "mcpServers": {
-    "codex": {
+    "claudex": {
       "command": "claudex",
       "args": ["mcp", "--data-dir", "/absolute/path/to/claudex-state"]
     }
@@ -94,7 +94,7 @@ If Claude runs on Windows and Claudex runs inside WSL, launch the MCP adapter th
 ```json
 {
   "mcpServers": {
-    "codex": {
+    "claudex": {
       "command": "wsl.exe",
       "args": ["--distribution", "Ubuntu", "--exec", "/home/YOUR_USER/.local/bin/claudex", "mcp"]
     }
@@ -108,8 +108,8 @@ For a custom data directory, append `--data-dir` and its Linux path to `args`. T
 ### Caller conversation hook
 
 Run `claudex install-claude-context` in the environment where Claude Code runs. The installer adds a narrow PreToolUse hook
-for the `codex` MCP server and preserves the original user settings in a backup. Claude reloads hook settings live.
-Re-read the `codex-agents` skill and reconnect only the MCP server through `/mcp` to refresh its tools; keep the conversation open.
+for the `claudex` MCP server and preserves the original user settings in a backup. Claude reloads hook settings live.
+Re-read the `claudex` skill and reconnect only the Claudex MCP server through `/mcp` to refresh its tools; keep the conversation open.
 The installer uses Claude Code's current exec-form hook support, so paths and arguments are passed directly without a shell.
 The hook exports the exact calling conversation's public messages, including a subagent caller. It excludes private reasoning
 and reports unavailable binary content. See [context inheritance](agent-protocol.md#caller-context) for the trust boundary.
@@ -117,13 +117,13 @@ and reports unavailable binary content. See [context inheritance](agent-protocol
 The worker receives project rules, memory, skill references and the focused task handoff. The filtered public transcript stays
 available through an immutable, validated snapshot reference; the worker consults relevant history when needed.
 
-For a trusted local Codex server, you can approve its tools through Claude's `/permissions` at user scope. The equivalent user setting is:
+For a trusted local Claudex gateway, you can approve its tools through Claude's `/permissions` at user scope. The equivalent user setting is:
 
 ```json
-{"permissions": {"allow": ["mcp__codex__*"]}}
+{"permissions": {"allow": ["mcp__claudex__*"]}}
 ```
 
-That rule approves every tool on the server named `codex`. The installer preserves your permissions and does not add this approval.
+That rule approves every tool on the server named `claudex`. The installer preserves your permissions and does not add this approval.
 Claude's auto mode can otherwise require a review of a hook-expanded launch. Keep that review or grant a standing rule deliberately;
 do not disable inheritance merely to bypass an export or review error.
 
@@ -146,7 +146,7 @@ Codex's own home and saved conversations remain managed by Codex.
 
 ## Ports and a stable address
 
-The default is **http://codex.localhost:8765**. Claudex picks a free backend port and keeps the browser address stable with a local listener.
+The default is **http://claudex.localhost:8765**. Claudex picks a free backend port and keeps the browser address stable with a local listener.
 The stable listener and backend port are independent.
 
 ```bash
@@ -160,7 +160,7 @@ claudex start --port 8878
 claudex start --port 8878 --address-port 8877
 ```
 
-If you prefer a port-free address, configure your own local reverse proxy from `http://codex.localhost` on port 80 to the
+If you prefer a port-free address, configure your own local reverse proxy from `http://claudex.localhost` on port 80 to the
 stable loopback listener. Claudex does not automatically modify system proxy, hosts, or privileged-port settings.
 Keep the proxy bound to loopback. See [security](../SECURITY.md) before exposing either listener beyond your machine.
 
@@ -194,8 +194,8 @@ This service starts the launchers at login or boot; it does not supervise alread
 
 ### Connection checks
 
-**Claude reports it cannot connect to the Claudex gateway.** Run `codex-session status` in the same environment as the MCP
-registration. If the gateway is stopped, run `codex-session start`. The bridge briefly retries a refused connection and
+**Claude reports it cannot connect to the Claudex gateway.** Run `claudex status` in the same environment as the MCP
+registration. If the gateway is stopped, run `claudex start`. The bridge briefly retries a refused connection and
 rediscovers the port during a restart. A request with a missing acknowledgement still needs inspection before retrying.
 
 **The dashboard shows saved conversations but Codex is disconnected.** Check that the app-server is running and that the selected

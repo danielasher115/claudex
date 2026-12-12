@@ -11,7 +11,7 @@ def test_read_tools_have_parallel_read_hints_without_mislabeling_agent_mutations
         assert definitions[name]['annotations']['readOnlyHint'] is True
         assert definitions[name]['annotations']['idempotentHint'] is True
         assert definitions[name]['outputSchema']['type'] == 'object'
-    for name in ('agents_launch', 'agents_send', 'agents_steer', 'agents_stop', 'agents_cancel', 'codex', 'codex-reply'):
+    for name in ('agents_launch', 'agents_send', 'agents_steer', 'agents_stop', 'agents_cancel'):
         assert definitions[name]['annotations']['readOnlyHint'] is False
         assert definitions[name]['annotations']['idempotentHint'] is False
     for name in ('agents_status', 'agents_attach', 'agents_wait', 'agents_result'):
@@ -77,7 +77,7 @@ def test_code_mode_mcp_calls_keep_the_normal_inheritance_hook_contract(tmp_path)
     events = []
     for index in range(2):
         current = deepcopy(event)
-        current.update(tool_name='mcp__codex__agents_launch', tool_use_id=f'code-call-{index}')
+        current.update(tool_name='mcp__claudex__agents_launch', tool_use_id=f'code-call-{index}')
         current['tool_input']['prompt'] = f'Review independent component {index}'
         events.append(current)
     with ThreadPoolExecutor(max_workers=2) as pool:

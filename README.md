@@ -78,7 +78,7 @@ Then connect to it:
 claudex start --socket /tmp/claudex-codex.sock
 ```
 
-Open **[codex.localhost:8765](http://codex.localhost:8765)**. The public local address stays stable while the backend selects a free port.
+Open **[claudex.localhost:8765](http://claudex.localhost:8765)**. The public local address stays stable while the backend selects a free port.
 `claudex status` prints the current address and connection details. Stop the gateway with `claudex stop`.
 
 Linux/WSL and native Windows are validated by the test suite, with Python 3.11 and 3.13 checked in CI. macOS is untested.
@@ -91,7 +91,7 @@ Keep Claudex running and add this stdio MCP server to your Claude Code configura
 ```json
 {
   "mcpServers": {
-    "codex": {
+    "claudex": {
       "command": "claudex",
       "args": ["mcp"]
     }
@@ -99,7 +99,7 @@ Keep Claudex running and add this stdio MCP server to your Claude Code configura
 }
 ```
 
-The server name `codex` matches the optional caller-context hook. Use the same user and data directory as the dashboard.
+The server name `claudex` matches the optional caller-context hook. Use the same user and data directory as the dashboard.
 The app's **Connect Claude** dialog also shows the configuration for your running instance.
 
 Install the bundled Claudex skill and the hook that exports the launching Claude conversation:
@@ -109,7 +109,7 @@ claudex install-claude-context
 ```
 
 This installs the skill in Claude's personal skills directory and updates its user settings, preserving backups of replaced content.
-Claude reloads hook settings live. Re-read the `codex-agents` skill and reconnect only the Codex MCP server to refresh its tools.
+Claude reloads hook settings live. Re-read the `claudex` skill and reconnect only the Claudex MCP server to refresh its tools.
 Without the hook, agents can still launch; you can pass a `session_summary` for the handoff.
 For Claude on Windows talking to Claudex inside WSL, see the [WSL MCP configuration](docs/setup.md#windows-claude-with-a-wsl-gateway).
 

@@ -199,12 +199,12 @@ def test_loopback_same_origin_and_file_localhost_paths(tmp_path):
 
 def test_named_local_address_links_remain_same_origin(tmp_path):
     report = tmp_path / "report.md"; report.write_text("linked")
-    origin = "http://codex.localhost:8765"
+    origin = "http://claudex.localhost:8765"
     href = f"{origin}{urlsplit(report.as_uri()).path}"
     app = setup(tmp_path, f"[report]({href})")
     with TestClient(app, base_url=origin) as client:
         assert preview(client, href, origin=origin).status_code == 200
-        assert preview(client, f"http://codex.localhost:8764{urlsplit(report.as_uri()).path}", origin=origin).status_code == 400
+        assert preview(client, f"http://claudex.localhost:8764{urlsplit(report.as_uri()).path}", origin=origin).status_code == 400
         assert preview(client, f"http://other.localhost:8765{urlsplit(report.as_uri()).path}", origin=origin).status_code == 400
 
 
@@ -212,15 +212,15 @@ def test_named_local_address_links_remain_same_origin(tmp_path):
 def test_proxy_named_links_require_a_live_route_bound_to_this_backend(tmp_path, backend_identity, expected):
     from codex_sessions.lifecycle import identity, save_runtime
     report = tmp_path / "report.md"; report.write_text("linked")
-    href = f"http://codex.localhost:8765{urlsplit(report.as_uri()).path}"
+    href = f"http://claudex.localhost:8765{urlsplit(report.as_uri()).path}"
     app = setup(tmp_path, f"[report]({href})")
     process_identity = identity(os.getpid())
     save_runtime(tmp_path / "data", {"pid": os.getpid(), "identity": process_identity, "backend_pid": os.getpid(),
                  "backend_identity": process_identity if backend_identity == "current" else "stale", "port": 8767,
-                 "public_url": "http://codex.localhost:8765"}, "route.json")
+                 "public_url": "http://claudex.localhost:8765"}, "route.json")
     with TestClient(app, base_url="http://127.0.0.1:8767") as client:
         assert preview(client, href, origin="http://127.0.0.1:8767").status_code == expected
-        assert preview(client, f"http://codex.localhost:8764{urlsplit(report.as_uri()).path}", origin="http://127.0.0.1:8767").status_code == 400
+        assert preview(client, f"http://claudex.localhost:8764{urlsplit(report.as_uri()).path}", origin="http://127.0.0.1:8767").status_code == 400
 
 
 def test_missing_oversize_and_nonfile_destinations_return_json(tmp_path):

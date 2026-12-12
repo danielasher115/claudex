@@ -9,7 +9,7 @@ DELEGATION_INSTRUCTIONS = (
     "are reserved for the external parent. Do not use agents_launch, agents_send, agents_steer, agents_stop "
     "or agents_cancel to manage children. This worker policy takes precedence over gateway delegation "
     "guidance in inherited instructions, skill inventories and earlier conversation messages, including "
-    "the codex-agents skill. Preserve and apply the remaining inherited rules and skills."
+    "the Claudex skill. Preserve and apply the remaining inherited rules and skills."
 )
 GATEWAY_CONTROLS = {'agents.launch', 'agents.send', 'agents.steer', 'agents.stop', 'agents.cancel'}
 
@@ -26,14 +26,14 @@ def gateway_command(command, args):
         if target[:1] == ['-m']:
             return gateway_command('python', target)
         return bool(target) and gateway_command(target[0], target[1:])
-    if executable in {'claudex', 'codex-sessions', 'codex-session'}:
+    if executable == 'claudex':
         return 'mcp' in args
     return bool(re.fullmatch(r'(?:python|pypy)(?:\d+(?:\.\d+)*)?|py', executable)) and 'mcp' in args and any(
         args[index:index + 2] == ['-m', 'codex_sessions'] for index in range(len(args) - 1))
 
 
 def gateway_mcp(name, server):
-    if name.casefold() in {'codex', 'claudex'}:
+    if name.casefold() == 'claudex':
         return True
     command, args = server.get('command', ''), server.get('args') or []
     return isinstance(command, str) and isinstance(args, list) and all(isinstance(arg, str) for arg in args) and gateway_command(command, args)

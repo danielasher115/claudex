@@ -1,8 +1,7 @@
 # Agent protocol
 
 The dashboard, MCP adapter and CLI share one local gateway. Launches return a thread ID immediately; the same thread is visible
-in the dashboard. Codex workers use native Codex subagents for their own delegation. Legacy `codex` and `codex-reply` MCP tools
-remain available for callers that wait for an answer.
+in the dashboard. Codex workers use native Codex subagents for their own delegation.
 
 ## Operations
 
@@ -24,7 +23,7 @@ remain available for callers that wait for an answer.
 | `agents.list` | Discover local conversations with compact, paginated rows |
 
 MCP tools use underscores, for example `agents_launch`. Read `protocol_guide` before delegating; the same guide is
-available as the `codex-sessions://skills/codex-agents` MCP resource and is bundled with the Python package.
+available as the `claudex://skills/claudex` MCP resource and is bundled with the Python package.
 
 ## CLI and MCP
 
@@ -73,14 +72,13 @@ same-origin endpoints and do not receive the protocol token. Keep tokens out of 
 
 The external parent controls workers through the full Claudex MCP. New workers receive no gateway dynamic tools; their developer
 instructions direct delegation to native Codex `spawn_agent`, `send_input`, `wait` and `close_agent`, or the equivalents exposed by
-that runtime. This policy overrides gateway delegation guidance in inherited caller text and the `codex-agents` skill inventory.
+that runtime. This policy overrides gateway delegation guidance in inherited caller text and the `claudex` skill inventory.
 Other inherited instructions, skills, memories and settings remain available.
 
 Before starting a worker, the gateway reads effective configuration for its workspace with `config/read`. It applies per-thread
-`mcp_servers.<name>.enabled=false` overrides for servers named `codex` or `claudex`, and aliases whose command launches
-`claudex mcp`, `codex-sessions mcp`, `codex-session mcp` or `python -m codex_sessions mcp`, including WSL `--exec` and `uv run`
-wrappers. Unrelated MCP servers retain their configured transports and tools. Explicit task overrides cannot re-enable the recursive
-gateway connection. No global config is edited.
+`mcp_servers.<name>.enabled=false` overrides for the `claudex` server and for registrations whose command launches Claudex through
+`claudex mcp` or `python -m codex_sessions mcp`, including WSL `--exec` and `uv run` wrappers. Unrelated MCP servers retain their
+configured transports and tools. Explicit task overrides cannot re-enable the recursive gateway connection. No global config is edited.
 
 Idle follow-ups to gateway-owned workers refresh this policy through `thread/resume`; unrelated native threads keep their own
 configuration. A configuration-read failure prevents an unisolated start or resume. Active work is not interrupted to apply policy.
@@ -160,7 +158,7 @@ Identity, status, errors, and task handles are retained when selecting fields. A
 
 MCP read tools advertise read-only and idempotency hints, and provide structured JSON plus compatible text for older clients.
 Claude Code Mode can batch independent calls, filter those values locally, and wait on saved handles without repeated discovery.
-The bundled `codex-agents` skill includes a bounded JavaScript monitoring example. No extra code interpreter runs in the gateway.
+The bundled `claudex` skill includes a bounded JavaScript monitoring example. No extra code interpreter runs in the gateway.
 Legacy persisted observation tools, MCP clients and CLI calls share the same observation policy; dashboard history and internal records remain complete.
 
 Code Mode is a client feature with its own model, account, and resume requirements. See the [official Claude documentation](https://code.claude.com/docs/en/code-mode).
@@ -211,7 +209,7 @@ not impersonated. The report records settings that could not be translated.
 
 The optional Claude PreToolUse hook exports the exact caller's public conversation, including subagent callers. It does not select
 unrelated conversations. Install it with `claudex install-claude-context`. Hook/settings changes reload live, so keep the current
-conversation and re-read `protocol_guide`. Reconnect only the Codex MCP through `/mcp` when server code or new tools need refreshing;
+conversation and re-read `protocol_guide`. Reconnect only the Claudex MCP through `/mcp` when server code or new tools need refreshing;
 accepted agents keep running and the Claude conversation does not need restarting.
 `context.caller` identifies the session, workspace, transcript, and permission mode. The hook puts versioned public history in a private
 immutable snapshot and supplies its reference even for short conversations. The gateway validates its path, size and SHA256 before launch.

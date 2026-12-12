@@ -35,8 +35,6 @@ Documentation = "https://github.com/danielasher115/claudex/tree/main/docs"
 
 [project.scripts]
 claudex = "codex_sessions.__main__:main"
-codex-sessions = "codex_sessions.__main__:main"
-codex-session = "codex_sessions.__main__:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "codex_sessions.__version__"}
@@ -45,7 +43,7 @@ version = {attr = "codex_sessions.__version__"}
 include = ["codex_sessions*"]
 
 [tool.setuptools.package-data]
-codex_sessions = ["static/*", "static/assets/*", "skills/codex-agents/SKILL.md", "completions/*.bash", "systemd/*.socket", "systemd/*.service"]
+codex_sessions = ["static/*", "static/assets/*", "skills/claudex/SKILL.md", "completions/*.bash", "systemd/*.socket", "systemd/*.service"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

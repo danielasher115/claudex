@@ -34,7 +34,7 @@ def call(method, params, port, data_dir):
     try:
         token = (Path(data_dir) / "mcp.token").read_text(encoding="utf-8").strip()
     except FileNotFoundError as exc:
-        raise ValueError("Claudex has not initialized this data directory. Check codex-session status and start it if stopped.") from exc
+        raise ValueError("Claudex has not initialized this data directory. Check claudex status and start it if stopped.") from exc
     with httpx.Client(headers={"x-codex-token": token}, timeout=httpx.Timeout(75, connect=1), trust_env=False) as client:
         def request(operation, body):
             payload = {"protocol_version": "1", "method": operation, "params": body}
@@ -46,7 +46,7 @@ def call(method, params, port, data_dir):
                 except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     # A connect failure occurs before the gateway receives the request.
                     if retry_delay is None:
-                        raise ValueError("Cannot connect to the Claudex gateway. Check codex-session status and start it if stopped.") from exc
+                        raise ValueError("Cannot connect to the Claudex gateway. Check claudex status and start it if stopped.") from exc
                     time.sleep(retry_delay)
             data = response.json()
             if not response.is_success:

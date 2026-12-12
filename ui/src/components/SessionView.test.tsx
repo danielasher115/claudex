@@ -194,6 +194,7 @@ test("scrolling up pages earlier history once and keeps the current line in view
     const top = 180 + (includesOlder() ? 600 : 0) - scroller.scrollTop;
     return { top, bottom: top + 100 } as DOMRect;
   });
+  fireEvent.pointerDown(scroller);
   scroller.scrollTop = 1000;
   fireEvent.scroll(scroller);
   expect(historyRequests()).toHaveLength(0);
@@ -226,7 +227,10 @@ test("an in-flight older page is discarded when the transcript source changes", 
     ? new Promise<Response>(resolve => { resolvePage = resolve; })
     : fetchView(url, init));
   const view = render(<SessionView {...props} summary={{ ...session, revision: "one" }} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Load earlier conversation" }));
+  await screen.findByText("Codex prompt");
+  const history = screen.getByRole("region", { name: "Conversation history" });
+  Object.defineProperty(history, "clientHeight", { value: 400 });
+  fireEvent.keyDown(history, { key: "PageUp" });
   const signal = request.mock.calls.find(([url]) => url.includes("/history?"))![1]?.signal;
 
   items = [{ id: "recorded", type: "userMessage", text: "Recorded prompt" }];
@@ -257,6 +261,32 @@ function mockTranscriptLayout(rows: Record<string, number>, height: number | ((e
   });
 }
 
+test("a first visit stays on the newest message when older content grows above it", async () => {
+  items = [{ id: "latest", type: "agentMessage", text: "Latest response" }];
+  cursor = "earlier";
+  mockTranscriptLayout({ earlier: 100, latest: 800 }, element => element.querySelector('[data-item-id="earlier"]') ? 950 : 450);
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("cursor=earlier")) return Promise.resolve(response({
+      items: [{ id: "earlier", type: "userMessage", text: "Earlier request" }], next_cursor: "deeper", source, warning: null,
+    }));
+    return fetchView(url, init);
+  });
+
+  render(<SessionView {...props} />);
+  const earlier = await screen.findByText("Earlier request");
+  const latest = await screen.findByText("Latest response");
+  const scroller = screen.getByRole("region", { name: "Conversation history" });
+  expect(earlier.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(scroller.scrollTop).toBe(550);
+
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  expect(scroller.scrollTop).toBe(550);
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  expect(request.mock.calls.filter(([url]) => url.includes("/history?"))).toHaveLength(1);
+});
+
 test("a remounted agent restores its earlier transcript line through consecutive pages", async () => {
   const firstPrompt = { id: "old", type: "userMessage", text: "Earlier prompt" };
   const latest = { id: "current", type: "agentMessage", text: "Current answer" };
@@ -267,6 +297,7 @@ test("a remounted agent restores its earlier transcript line through consecutive
   const first = render(<SessionView {...props} />);
   await screen.findByText("Earlier prompt");
   const original = first.container.querySelector<HTMLElement>(".session-scroll")!;
+  fireEvent.pointerDown(original);
   original.scrollTop = 280;
   fireEvent.scroll(original);
   first.unmount();
@@ -309,6 +340,7 @@ test("a hidden pane does not replace its saved position before it becomes visibl
   const previous = render(<SessionView {...props} />);
   await screen.findByText("Saved prompt");
   const original = previous.container.querySelector<HTMLElement>(".session-scroll")!;
+  fireEvent.pointerDown(original);
   original.scrollTop = 330;
   fireEvent.scroll(original);
   fireEvent(window, new Event("pagehide"));
@@ -345,6 +377,7 @@ test("transcript reflow keeps the reading anchor when the side pane changes widt
   const view = render(<SessionView {...props} />);
   await screen.findByText("Saved prompt");
   const scroller = view.container.querySelector<HTMLElement>(".session-scroll")!;
+  fireEvent.pointerDown(scroller);
   scroller.scrollTop = 330;
   fireEvent.scroll(scroller);
 
@@ -361,6 +394,7 @@ test("a replacement pane restores the position flushed by the pane it replaces",
   const view = render(<SessionView key="previous-pane" {...props} />);
   await screen.findByText("Saved prompt");
   const previous = view.container.querySelector<HTMLElement>(".session-scroll")!;
+  fireEvent.pointerDown(previous);
   previous.scrollTop = 330;
   fireEvent.scroll(previous);
   view.rerender(<SessionView key="replacement-pane" {...props} />);
@@ -456,4 +490,72 @@ test("subagents nest under their direct parent and event links use matching name
   const activity = document.querySelector('[data-codex-type="subAgentActivity"]') as HTMLElement;
   fireEvent.click(within(activity).getByRole("button", { name: "Inspect parser" }));
   expect(select).toHaveBeenLastCalledWith("child");
+});
+
+test("short folded history automatically loads earlier pages until the viewport is filled", async () => {
+  items = [{ id: "latest", type: "commandExecution", command: "git status", status: "completed" }];
+  cursor = "before-latest";
+  mockTranscriptLayout({ opening: 30 }, element => element.querySelector('[data-item-id="opening"]') ? 800 : 400);
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url, init) => {
+    if (url.includes("cursor=before-latest")) return Promise.resolve(response({
+      items: [{ id: "middle", type: "commandExecution", command: "git diff", status: "completed" }],
+      next_cursor: "before-middle", source, warning: null,
+    }));
+    if (url.includes("cursor=before-middle")) return Promise.resolve(response({
+      items: [{ id: "opening", type: "userMessage", text: "The opening prompt" }],
+      next_cursor: "stop-after-fill", source, warning: null,
+    }));
+    return fetchView(url, init);
+  });
+  const view = render(<SessionView {...props} />);
+  expect(await screen.findByText("The opening prompt")).toBeTruthy();
+  expect(request.mock.calls.filter(([url]) => url.includes("/history?")).map(([url]) => url)).toEqual([
+    "/api/sessions/a/history?cursor=before-latest",
+    "/api/sessions/a/history?cursor=before-middle",
+  ]);
+  expect(view.container.querySelector<HTMLElement>(".session-scroll")!.scrollTop).toBe(400);
+  expect(screen.queryByRole("button", { name: "Load earlier conversation" })).toBeNull();
+});
+
+test("upward wheel input reaches deeper pages after the automatic fill limit", async () => {
+  items = [{ id: "newest", type: "commandExecution", command: "git status", status: "completed" }];
+  cursor = "1";
+  mockTranscriptLayout({}, 400);
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url, init) => {
+    const match = /\/history\?cursor=(\d+)/.exec(url);
+    if (!match) return fetchView(url, init);
+    const page = Number(match[1]);
+    return Promise.resolve(response({
+      items: [{ id: "cmd-" + page, type: "commandExecution", command: "git diff", status: "completed" }],
+      next_cursor: String(page + 1), source, warning: null,
+    }));
+  });
+  const pages = () => request.mock.calls.filter(([url]) => url.includes("/history?"));
+  render(<SessionView {...props} />);
+  await screen.findByRole("button", { name: "Ran 9 commands" }, { timeout: 5000 });
+  expect(pages()).toHaveLength(8);
+  fireEvent.wheel(screen.getByRole("region", { name: "Conversation history" }), { deltaY: -100 });
+  await screen.findByRole("button", { name: "Ran 10 commands" });
+  expect(pages()).toHaveLength(9);
+});
+
+test("an automatic history failure waits for retry instead of repeating the request", async () => {
+  items = [{ id: "latest", type: "agentMessage", text: "Recent update" }];
+  cursor = "older";
+  mockTranscriptLayout({}, 400);
+  const fetchView = request.getMockImplementation()!;
+  let attempts = 0;
+  request.mockImplementation((url, init) => {
+    if (!url.includes("/history?")) return fetchView(url, init);
+    if (++attempts === 1) return Promise.resolve(new Response(JSON.stringify({ error: "History unavailable" }), { status: 503 }));
+    return Promise.resolve(response({ items: [{ id: "old", type: "userMessage", text: "Earlier prompt" }], next_cursor: null, source, warning: null }));
+  });
+  render(<SessionView {...props} />);
+  const retry = await screen.findByRole("button", { name: "Retry earlier messages" });
+  expect(attempts).toBe(1);
+  fireEvent.click(retry);
+  expect(await screen.findByText("Earlier prompt")).toBeTruthy();
+  expect(attempts).toBe(2);
 });

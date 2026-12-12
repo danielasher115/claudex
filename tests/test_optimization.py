@@ -119,27 +119,67 @@ def test_websocket_close_during_send_is_uncertain_and_keeps_worker_alive(tmp_pat
     asyncio.run(check())
 
 
-def test_log_append_keeps_existing_records_and_waits_for_complete_line(tmp_path):
+def test_rollout_index_only_reads_appends_and_waits_for_a_complete_line(tmp_path, monkeypatch):
     path = tmp_path / "sessions" / "test.jsonl"
     path.parent.mkdir()
-    first = {"type": "event_msg", "payload": {"type": "task_started"}}
-    path.write_text(json.dumps(first) + '\n')
+    event = {"type": "event_msg", "payload": {"type": "task_started"}}
+    answer = {"type": "response_item", "payload": {"role": "assistant", "text": "answer"}}
+    path.write_text(json.dumps(event) + '\n' + json.dumps(answer) + '\n')
     history = History(tmp_path)
     row = {"rollout_path": str(path)}
-    initial = history.records(row)
-    first_record = initial[0]
-    with path.open("a") as out:
-        out.write('{"type":"event_msg","payload":')
-    assert len(history.records(row)) == 1
-    with path.open("a") as out:
-        out.write('{"type":"task_complete"}}\n')
-    result = history.records(row)
-    assert len(result) == 2
-    assert result[0] is first_record
-    assert not history.external_busy(row)
-    path.write_text(json.dumps(first) + '\n')
-    assert len(history.records(row)) == 1
+    assert history.page(row)["items"][0]["record"]["text"] == "answer"
     assert history.external_busy(row)
+    with path.open("a") as out:
+        out.write('{"type":"response_item","payload":')
+    assert len(history.page(row)["items"]) == 1
+    with path.open("a") as out:
+        out.write('{"role":"assistant","text":"second"}}\n')
+        out.write('{"type":"event_msg","payload":{"type":"task_complete"}}\n')
+    offsets = []
+    read = history.read_records
+
+    def observe(stream):
+        offsets.append(stream.tell())
+        yield from read(stream)
+
+    monkeypatch.setattr(history, "read_records", observe)
+    latest = history.page(row, limit=1)
+    assert latest["items"][0]["record"]["text"] == "second"
+    assert not history.external_busy(row)
+    assert min(offsets[0], offsets[2]) > 0
+    path.write_text(json.dumps(event) + '\n')
+    assert not history.page(row)["items"]
+    assert history.external_busy(row)
+
+
+def test_legacy_pages_use_bounded_seek_points_and_keep_stable_item_ids(tmp_path, monkeypatch):
+    from codex_sessions import history as reader
+
+    monkeypatch.setattr(reader, "ROLLOUT_INDEX_CHECKPOINTS", 3)
+    monkeypatch.setattr(reader, "ROLLOUT_INDEX_FILES", 2)
+    directory = tmp_path / "sessions"
+    directory.mkdir()
+    answer = {"type": "response_item", "payload": {"role": "assistant", "text": "answer"}}
+    history = History(tmp_path)
+    for number in range(3):
+        path = directory / f"thread-{number}.jsonl"
+        path.write_text((json.dumps(answer) + '\n') * 451)
+        row = {"rollout_path": str(path)}
+        first = history.page(row, limit=20)
+        assert first["next_cursor"] == "431"
+    assert len(history.indexes) == 2
+    assert all(len(index.checkpoints) <= 3 for index in history.indexes.values())
+    offsets = []
+    read = history.read_records
+
+    def observe(stream):
+        offsets.append(stream.tell())
+        yield from read(stream)
+
+    monkeypatch.setattr(history, "read_records", observe)
+    next_page = history.page(row, first["next_cursor"], limit=20)
+    assert [item["id"] for item in next_page["items"]] == [f"record-{i}" for i in range(411, 431)]
+    assert len(offsets) == 1 and offsets[0] > 0
 
 
 def test_unchanged_history_is_fetched_once(tmp_path):

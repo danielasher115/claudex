@@ -12,7 +12,7 @@ from filelock import FileLock, Timeout
 
 
 def default_data_dir(platform=None):
-    override = os.environ.get("CLAUDEX_DATA_DIR") or os.environ.get("CODEX_SESSIONS_DATA_DIR")
+    override = os.environ.get("CLAUDEX_DATA_DIR")
     if override:
         return Path(override).expanduser()
     platform = platform or sys.platform
@@ -81,7 +81,7 @@ def verified_process(state, data_dir, module="codex_sessions"):
         same_user = process.uids().real == current.uids().real if hasattr(os, "getuid") else process.username().casefold() == current.username().casefold()
         argv = process.cmdline()
         module_index = next((index for index in range(len(argv) - 1) if argv[index:index + 2] == ["-m", module]), None)
-        entrypoint = module == "codex_sessions" and any(Path(arg).name.lower() in {"claudex", "codex-session", "codex-sessions", "claudex.exe", "codex-session.exe", "codex-sessions.exe"} for arg in argv[:2])
+        entrypoint = module == "codex_sessions" and any(Path(arg).name.lower() in {"claudex", "claudex.exe"} for arg in argv[:2])
         configured_dir = default_data_dir()
         if module == "codex_sessions.address" and module_index is not None:
             configured_dir = Path(argv[module_index + 2]).expanduser()

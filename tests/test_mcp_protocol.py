@@ -20,6 +20,7 @@ def test_discovery_and_capability_are_per_request_and_empty_extension_opts_in():
         bridge = Bridge(gateway)
         discovery = (await bridge.handle(request("server/discover")))["result"]
         assert discovery["supportedVersions"] == [VERSION]
+        assert discovery["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "claudex"
         assert TASKS in discovery["capabilities"]["extensions"]
         native = (await bridge.handle(request("tools/call", {"name": "agents_launch", "arguments": {"prompt": "Work"}})))["result"]
         assert native["resultType"] == "task"
@@ -39,24 +40,27 @@ def test_discovery_and_capability_are_per_request_and_empty_extension_opts_in():
     asyncio.run(check())
 
 
-def test_legacy_codex_waits_and_keeps_compatibility_result():
+def test_legacy_initialization_uses_claudex_and_old_tool_names_are_rejected():
     async def check():
         gateway = Gateway()
-        gateway.active = None
-        gateway.results[TURN] = {"status": "completed", "report": "Hello"}
         bridge = Bridge(gateway)
         initialized = (await bridge.handle(request("initialize", {"protocolVersion": "2025-11-25"}, modern=False)))["result"]
+        assert initialized["protocolVersion"] == "2025-11-25"
+        assert initialized["serverInfo"]["name"] == "claudex"
         assert initialized["capabilities"] == {"tools": {}, "resources": {}}
-        result = (await bridge.handle(request("tools/call", {"name": "codex", "arguments": {"prompt": "Work"}}, modern=False)))["result"]
-        assert "resultType" not in result
-        assert result["structuredContent"]["threadId"] == THREAD
-        assert result["structuredContent"]["content"] == "Hello"
+        for name in ("codex", "codex-reply"):
+            result = (await bridge.handle(request("tools/call", {"name": name, "arguments": {"prompt": "Work"}}, modern=False)))["result"]
+            assert result["isError"]
+            assert result["structuredContent"] == {"error": "Unknown tool"}
+            assert "resultType" not in result
+        assert gateway.calls == []
     asyncio.run(check())
 
 
 def test_shared_tools_preserved_and_transcript_is_not_a_new_privileged_native_tool():
     names = {t["name"] for t in tools()}
     assert {"agents_launch", "agents_send", "agents_children", "models_list", "artifacts_put", "agents_transcript"} <= names
+    assert names.isdisjoint({"codex", "codex-reply"})
     assert "agents_transcript" not in {t["name"] for t in tools(native=True)}
 
 
@@ -65,7 +69,9 @@ def test_bundled_skill_can_be_discovered_and_read_without_opening_arbitrary_path
     async def check():
         bridge = Bridge(Gateway())
         listed = (await bridge.handle(request("resources/list", modern=False)))["result"]
+        assert SKILL_URI == "claudex://skills/claudex"
         assert listed["resources"][0]["uri"] == SKILL_URI
+        assert listed["resources"][0]["name"] == "claudex"
         loaded = (await bridge.handle(request("resources/read", {"uri": SKILL_URI}, modern=False)))["result"]
         assert loaded["contents"][0]["text"] == read_skill()
         rejected = await bridge.handle(request("resources/read", {"uri": "file:///etc/passwd"}, modern=False))

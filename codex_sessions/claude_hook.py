@@ -11,7 +11,9 @@ from uuid import UUID
 from .platform import configure_stdio, private_directory, file_lock
 from .context import capture, merge
 
-LAUNCH_TOOL = re.compile(r"^mcp__(?:codex|codex[-_]agents|codex[-_]sessions)__(?:agents_launch|codex)$")
+LAUNCH_TOOL = re.compile(r"^mcp__claudex__agents_launch$")
+# Existing transcripts can contain inherited context inside recorded tool inputs.
+_RECORDED_LAUNCH_TOOL = re.compile(r"^mcp__(?:codex|codex[-_]agents|codex[-_]sessions)__(?:agents_launch|codex)$")
 SECRET_FIELDS = {'env', 'environment', 'authorization', 'proxy_authorization', 'credentials', 'password', 'secret',
                  'token', 'access_token', 'refresh_token', 'api_key', 'apikey', 'cookie', 'set_cookie'}
 
@@ -44,10 +46,12 @@ def public_blocks(content, current_tool_id):
         if kind == 'text' and isinstance(block.get('text'), str):
             blocks.append({'type': 'text', 'text': block['text']})
         elif kind == 'tool_use' and block.get('id') != current_tool_id:
+            name = block.get('name')
             arguments = block.get('input', {})
-            if isinstance(block.get('name'), str) and LAUNCH_TOOL.fullmatch(block['name']) and isinstance(arguments, dict):
+            if (isinstance(name, str) and isinstance(arguments, dict)
+                    and (LAUNCH_TOOL.fullmatch(name) or _RECORDED_LAUNCH_TOOL.fullmatch(name))):
                 arguments = {key: value for key, value in arguments.items() if key not in ('context', 'session_summary')}
-            blocks.append({'type': kind, 'id': block.get('id'), 'name': block.get('name'), 'input': public_input(arguments)})
+            blocks.append({'type': kind, 'id': block.get('id'), 'name': name, 'input': public_input(arguments)})
         elif kind == 'tool_result' and block.get('tool_use_id') != current_tool_id:
             blocks.append({'type': kind, 'tool_use_id': block.get('tool_use_id'),
                            'content': public_blocks(block.get('content', ''), current_tool_id), 'is_error': bool(block.get('is_error'))})

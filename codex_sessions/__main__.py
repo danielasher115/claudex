@@ -12,7 +12,7 @@ from .platform import default_data_dir, private_directory, configure_stdio
 
 def main():
     configure_stdio()
-    parser = argparse.ArgumentParser(description="Local Claudex dashboard")
+    parser = argparse.ArgumentParser(prog="claudex", description="Local Claudex dashboard")
     parser.add_argument("--version", action="version", version=f"Claudex {__version__}")
     parser.add_argument("command", nargs="?", choices=["start", "stop", "restart", "status", "serve", "route", "mcp", "call", "models", "completion", "claude-hook", "install-claude-context"], default="serve")
     parser.add_argument("method", nargs="?", help="Protocol operation (for call) or shell name (for completion)")
@@ -23,7 +23,7 @@ def main():
     transport.add_argument("--codex-url", help="Explicit loopback Codex WebSocket URL, such as ws://127.0.0.1:4500")
     parser.add_argument("--codex-token-file", type=Path, help="File containing the Codex WebSocket bearer token")
     parser.add_argument("--port", type=int, help="Backend port; 0 selects an available port (default: automatic with a stable local address)")
-    parser.add_argument("--address-port", type=int, help="Stable codex.localhost listener port (default: 8765); also enables it with an explicit backend port")
+    parser.add_argument("--address-port", type=int, help="Stable claudex.localhost listener port (default: 8765); also enables it with an explicit backend port")
     parser.add_argument("--data-dir", type=Path, default=default_data_dir(), help="Local state directory (or CLAUDEX_DATA_DIR)")
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
@@ -47,17 +47,17 @@ def main():
         try:
             result = install(args.data_dir)
             print(f"{'Installed' if result['hook_changed'] else 'Already installed'} Claude caller-context hook: {result['settings']}")
-            print(f"{'Installed' if result['skill_changed'] else 'Already installed'} Claude codex-agents skill: {result['skill']}")
+            print(f"{'Installed' if result['skill_changed'] else 'Already installed'} Claude Claudex skill: {result['skill']}")
             if result['skill_backup']:
                 print(f"Preserved previous skill: {result['skill_backup']}")
-            print("Claude reloads hook settings live. Re-read codex-agents and reconnect only the Codex MCP to refresh its tools.")
+            print("Claude reloads hook settings live. Re-read the Claudex skill and reconnect the Claudex MCP to refresh its tools.")
         except (OSError, ValueError, TypeError) as exc:
             parser.exit(1, str(exc) + "\n")
         return
     if args.command == "completion":
         if args.method not in (None, "bash"):
             parser.error("The supported completion shell is bash")
-        print((Path(__file__).parent / "completions" / "codex-sessions.bash").read_text(encoding="utf-8"), end="")
+        print((Path(__file__).parent / "completions" / "claudex.bash").read_text(encoding="utf-8"), end="")
         return
     if args.command in ("start", "stop", "restart", "status"):
         if args.method is not None:
@@ -119,7 +119,7 @@ def main():
             save_runtime(args.data_dir, state, "server.owner.json")
             save_runtime(args.data_dir, state)
             config = uvicorn.Config(create_app(args.home, socket_path, args.data_dir, port, codex_token_file=args.codex_token_file),
-                                    host="127.0.0.1", port=port, proxy_headers=False, timeout_graceful_shutdown=3)
+                                    host="127.0.0.1", port=port, proxy_headers=False, access_log=not state["background"], timeout_graceful_shutdown=3)
             uvicorn.Server(config).run(sockets=sockets)
 
 

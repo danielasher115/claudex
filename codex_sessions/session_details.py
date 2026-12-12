@@ -262,49 +262,47 @@ class SessionDetails:
             metadata['parent_id'] = agent['parent_id']
         token_usage = None
         try:
-            records = service.history.records(row)
+            for index, record in enumerate(service.history.iter_records(row)):
+                if index == 0 and row.get('history_mode') != 'paginated':
+                    context['compactions'] = 0
+                payload = record.get('payload') or {}
+                kind = record.get('type')
+                if kind == 'session_meta':
+                    metadata.update(pick(payload, {'originator', 'source', 'cli_version', 'history_mode', 'agent_nickname', 'agent_role'}))
+                    if payload.get('parent_thread_id'):
+                        metadata['parent_id'] = payload['parent_thread_id']
+                    apply(payload, {'model_provider': 'model_provider', 'cwd': 'cwd'}, 'recorded session metadata')
+                    base = payload.get('base_instructions')
+                    if isinstance(base, dict):
+                        base = base.get('text')
+                    if isinstance(base, str):
+                        instructions.append({'source': 'Recorded base instructions', 'text': clean(base)})
+                    if isinstance(payload.get('git'), dict):
+                        git.update(pick(payload['git'], {'branch', 'commit_hash'}))
+                        if payload['git'].get('repository_url'):
+                            git['repository_url'] = repository_url(payload['git']['repository_url'])
+                elif kind == 'turn_context':
+                    apply(payload, {'cwd': 'cwd', 'model': 'model', 'effort': 'effort', 'approval_policy': 'approval_policy',
+                        'approvals_reviewer': 'approvals_reviewer', 'sandbox_policy': 'sandbox', 'permission_profile': 'permission_profile',
+                        'file_system_sandbox_policy': 'file_system_sandbox_policy', 'personality': 'personality', 'service_tier': 'service_tier',
+                        'collaboration_mode': 'collaboration_mode', 'workspace_roots': 'workspace_roots', 'timezone': 'timezone',
+                        'current_date': 'current_date', 'disabled_plugin_ids': 'disabled_plugin_ids'}, 'latest recorded turn context')
+                elif kind == 'compacted':
+                    if context['compactions'] is not None:
+                        context['compactions'] += 1
+                    if payload.get('message'):
+                        context['latest_summary'] = clean(payload['message'])
+                elif kind == 'event_msg' and payload.get('type') == 'token_count' and payload.get('info'):
+                    info = payload['info']
+                    token_usage = {'total': pick(info.get('total_token_usage') or {}, TOKENS),
+                                   'last': pick(info.get('last_token_usage') or {}, TOKENS),
+                                   'model_context_window': info.get('model_context_window')}
+                elif kind == 'response_item' and payload.get('role') in ('developer', 'system', 'user'):
+                    text = '\n'.join(item.get('text', '') for item in payload.get('content', []) if isinstance(item, dict))
+                    if text and (payload.get('role') != 'user' or text.lstrip().startswith(('# AGENTS.md instructions', '<user_instructions>', '<INSTRUCTIONS>'))):
+                        instructions.append({'source': f"Recorded {payload['role']} instructions (record {index})", 'text': clean(text)})
         except (OSError, ValueError):
-            records = []
             warnings.append('The recorded rollout could not be read.')
-        if records and row.get('history_mode') != 'paginated':
-            context['compactions'] = 0
-        for index, record in enumerate(records):
-            payload = record.get('payload') or {}
-            kind = record.get('type')
-            if kind == 'session_meta':
-                metadata.update(pick(payload, {'originator', 'source', 'cli_version', 'history_mode', 'agent_nickname', 'agent_role'}))
-                if payload.get('parent_thread_id'):
-                    metadata['parent_id'] = payload['parent_thread_id']
-                apply(payload, {'model_provider': 'model_provider', 'cwd': 'cwd'}, 'recorded session metadata')
-                base = payload.get('base_instructions')
-                if isinstance(base, dict):
-                    base = base.get('text')
-                if isinstance(base, str):
-                    instructions.append({'source': 'Recorded base instructions', 'text': clean(base)})
-                if isinstance(payload.get('git'), dict):
-                    git.update(pick(payload['git'], {'branch', 'commit_hash'}))
-                    if payload['git'].get('repository_url'):
-                        git['repository_url'] = repository_url(payload['git']['repository_url'])
-            elif kind == 'turn_context':
-                apply(payload, {'cwd': 'cwd', 'model': 'model', 'effort': 'effort', 'approval_policy': 'approval_policy',
-                    'approvals_reviewer': 'approvals_reviewer', 'sandbox_policy': 'sandbox', 'permission_profile': 'permission_profile',
-                    'file_system_sandbox_policy': 'file_system_sandbox_policy', 'personality': 'personality', 'service_tier': 'service_tier',
-                    'collaboration_mode': 'collaboration_mode', 'workspace_roots': 'workspace_roots', 'timezone': 'timezone',
-                    'current_date': 'current_date', 'disabled_plugin_ids': 'disabled_plugin_ids'}, 'latest recorded turn context')
-            elif kind == 'compacted':
-                if context['compactions'] is not None:
-                    context['compactions'] += 1
-                if payload.get('message'):
-                    context['latest_summary'] = clean(payload['message'])
-            elif kind == 'event_msg' and payload.get('type') == 'token_count' and payload.get('info'):
-                info = payload['info']
-                token_usage = {'total': pick(info.get('total_token_usage') or {}, TOKENS),
-                               'last': pick(info.get('last_token_usage') or {}, TOKENS),
-                               'model_context_window': info.get('model_context_window')}
-            elif kind == 'response_item' and payload.get('role') in ('developer', 'system', 'user'):
-                text = '\n'.join(item.get('text', '') for item in payload.get('content', []) if isinstance(item, dict))
-                if text and (payload.get('role') != 'user' or text.lstrip().startswith(('# AGENTS.md instructions', '<user_instructions>', '<INSTRUCTIONS>'))):
-                    instructions.append({'source': f"Recorded {payload['role']} instructions (record {index})", 'text': clean(text)})
         configured_settings = {target: clean(thread[key]) for key, target in {'cwd': 'cwd', 'model': 'model',
                                'reasoningEffort': 'effort', 'modelProvider': 'model_provider'}.items() if thread.get(key) is not None}
         instruction_sources = thread.get('instructionSources')

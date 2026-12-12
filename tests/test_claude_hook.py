@@ -21,7 +21,7 @@ def caller(tmp_path, records=None):
     path = folder / f'{session_id}.jsonl'
     records = records or [{'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'The complete original request'}}]
     path.write_text('\n'.join(json.dumps({'sessionId': session_id, 'cwd': str(project), **record}) for record in records) + '\n')
-    event = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__codex-agents__agents_launch', 'tool_use_id': 'current',
+    event = {'hook_event_name': 'PreToolUse', 'tool_name': 'mcp__claudex__agents_launch', 'tool_use_id': 'current',
              'session_id': session_id, 'transcript_path': str(path), 'cwd': str(project),
              'tool_input': {'prompt': 'Implement the plan', 'session_summary': 'Keep the decision',
                             'context': {'instructions': [{'source': 'explicit', 'text': 'Keep this explicit constraint'}]}}}
@@ -45,7 +45,7 @@ def test_exact_caller_public_history_rules_and_explicit_handoff(tmp_path):
         {'type': 'user', 'uuid': 'u2', 'parentUuid': 'a1', 'message': {'content': [
             {'type': 'tool_result', 'tool_use_id': 'read1', 'content': 'Useful repository evidence'}]}},
         {'type': 'assistant', 'uuid': 'a2', 'parentUuid': 'u2', 'message': {'content': [
-            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__codex-agents__agents_launch', 'input': {'prompt': 'Do not recursively copy this'}}]}},
+            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__claudex__agents_launch', 'input': {'prompt': 'Do not recursively copy this'}}]}},
     ]
     event, home, project = caller(tmp_path, records)
     (project / 'CLAUDE.md').write_text('Current project rule')
@@ -63,7 +63,7 @@ def test_exact_caller_public_history_rules_and_explicit_handoff(tmp_path):
 
 
 def test_optout_and_unrelated_tool_do_not_read_or_create_files(tmp_path):
-    event = {'tool_name': 'mcp__codex-agents__agents_launch', 'tool_input': {'inherit_context': False}}
+    event = {'tool_name': 'mcp__claudex__agents_launch', 'tool_input': {'inherit_context': False}}
     assert claude_hook.handle_event(event, tmp_path / 'data') == {}
     event = {'tool_name': 'mcp__other__agents_launch', 'tool_input': {}}
     assert claude_hook.handle_event(event, tmp_path / 'data') == {}
@@ -97,10 +97,11 @@ def test_large_history_is_complete_private_digest_checked_snapshot(tmp_path):
     assert again == snapshot
 
 
-def test_deduplicates_retries_and_excludes_inherited_payloads_and_structured_secrets(tmp_path):
+@pytest.mark.parametrize('launch_tool', ('mcp__claudex__agents_launch', 'mcp__codex-agents__agents_launch', 'mcp__codex__codex'))
+def test_deduplicates_retries_and_excludes_inherited_payloads_and_structured_secrets(tmp_path, launch_tool):
     public = {'type': 'assistant', 'uuid': 'a1', 'message': {'content': [
         {'type': 'text', 'text': 'One public answer'},
-        {'type': 'tool_use', 'id': 'old', 'name': 'mcp__codex-agents__agents_launch', 'input': {
+        {'type': 'tool_use', 'id': 'old', 'name': launch_tool, 'input': {
             'prompt': 'Earlier delegated task', 'context': {'session_summary': 'recursive payload'}, 'session_summary': 'duplicate handoff',
             'env': {'KEY': 'private env'}, 'authorization': 'private auth'}}]}}
     event, home, _ = caller(tmp_path, [public, public])
@@ -238,7 +239,7 @@ def test_rewound_session_exports_only_current_parent_ancestry(tmp_path):
         {'type': 'assistant', 'uuid': 'a2old', 'parentUuid': 'u2old', 'message': {'content': 'Abandoned final answer'}},
         {'type': 'user', 'uuid': 'u2new', 'parentUuid': 'u1', 'message': {'content': 'Current revised request'}},
         {'type': 'assistant', 'uuid': 'current-row', 'parentUuid': 'u2new', 'message': {'content': [
-            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__codex__agents_launch', 'input': {'prompt': 'Current invocation'}}]}},
+            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__claudex__agents_launch', 'input': {'prompt': 'Current invocation'}}]}},
         {'type': 'assistant', 'uuid': 'late-old', 'parentUuid': 'a2old', 'message': {'content': 'Late abandoned tool result'}},
     ]
     event, home, _ = caller(tmp_path, records)
@@ -279,7 +280,7 @@ def test_compaction_preserved_segment_logical_tail_can_revisit_current_ancestry(
         {'type': 'attachment', 'uuid': 'attachment', 'parentUuid': 'retained-tail'},
         {'type': 'user', 'uuid': 'latest', 'parentUuid': 'attachment', 'message': {'content': 'Current continuation'}},
         {'type': 'assistant', 'uuid': 'launch', 'parentUuid': 'latest', 'message': {'content': [
-            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__codex__agents_launch', 'input': {'prompt': 'Current task'}}]}},
+            {'type': 'tool_use', 'id': 'current', 'name': 'mcp__claudex__agents_launch', 'input': {'prompt': 'Current task'}}]}},
         {'type': 'user', 'uuid': 'unrelated', 'parentUuid': None, 'message': {'content': 'Unrelated later branch'}},
     ]
     event, home, _ = caller(tmp_path, records)
@@ -368,7 +369,7 @@ def test_plan_mode_hook_forces_read_only_even_with_context_optout(tmp_path):
     event, home, _ = caller(tmp_path)
     event['permission_mode'] = 'plan'
     assert updated(event, tmp_path, home)['sandbox'] == 'read-only'
-    event = {'tool_name': 'mcp__codex__agents_launch', 'permission_mode': 'plan',
+    event = {'tool_name': 'mcp__claudex__agents_launch', 'permission_mode': 'plan',
              'tool_input': {'prompt': 'Inspect', 'inherit_context': False}}
     result = claude_hook.handle_event(event, tmp_path / 'optout-data', home=home)['hookSpecificOutput']
     assert result['updatedInput']['sandbox'] == 'read-only'
@@ -378,7 +379,7 @@ def test_plan_mode_hook_forces_read_only_even_with_context_optout(tmp_path):
 
 def test_plan_mode_hook_denies_explicit_writable_sandbox_and_config(tmp_path):
     for override in ({'sandbox': 'workspace-write'}, {'sandbox': 'danger-full-access'}, {'config': {'sandbox_mode': 'workspace-write'}}):
-        event = {'tool_name': 'mcp__codex__agents_launch', 'permission_mode': 'plan',
+        event = {'tool_name': 'mcp__claudex__agents_launch', 'permission_mode': 'plan',
                  'tool_input': {'prompt': 'Inspect', 'inherit_context': False, **override}}
         result = claude_hook.handle_event(event, tmp_path / 'data')['hookSpecificOutput']
         assert result['permissionDecision'] == 'deny'

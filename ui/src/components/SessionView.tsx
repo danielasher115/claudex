@@ -16,6 +16,9 @@ import { BackgroundShells } from "./BackgroundShells";
 const Changes = lazy(() => import("./Changes").then(module => ({ default: module.Changes })));
 const SessionDetails = lazy(() => import("./SessionDetails").then(module => ({ default: module.SessionDetails })));
 
+const EARLIER_THRESHOLD = 160;
+const INITIAL_HISTORY_PAGES = 8;
+
 interface PendingRequest { id: string; text: string; mode: string; attachments?: string[] }
 interface ContextUsage { last?: { total_tokens?: number; input_tokens?: number }; model_context_window?: number }
 function pendingRequest(id: string): PendingRequest | null {
@@ -42,6 +45,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const [hasEarlier, setHasEarlier] = useState(false);
   const [loading, setLoading] = useState(true);
   const [earlier, setEarlier] = useState(false);
+  const [earlierError, setEarlierError] = useState("");
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
   const [find, setFind] = useState("");
@@ -69,6 +73,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const fileInput = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const follow = useRef(true);
+  const scrollIntent = useRef(false);
   const visiblePosition = useRef<TranscriptPosition | null>(null);
   const restorePosition = useRef<Extract<TranscriptPosition, { kind: "history" }> | null>(null);
   const restoreCursors = useRef(new Set<string>());
@@ -79,6 +84,8 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const historyRenderPending = useRef(false);
   const historyPosition = useRef<(Pick<Page, "source" | "next_cursor"> & { depth: number }) | null>(null);
   const olderRequest = useRef<AbortController | null>(null);
+  const previousCursors = useRef(new Set<string>());
+  const touchStartY = useRef<number | null>(null);
   const lastScrollTop = useRef(0);
   const prependAnchor = useRef<{ node?: HTMLElement; offset: number; heightBelow: number } | null>(null);
   const request = useRef<PendingRequest | null>(pendingRequest(id));
@@ -105,6 +112,8 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
         olderRequest.current = null;
         prependAnchor.current = null;
         setEarlier(false);
+        setEarlierError("");
+        previousCursors.current.clear();
         loadedIds.current.clear();
       }
       if (!historyPosition.current || replace) {
@@ -171,8 +180,13 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     saveTimer.current = window.setTimeout(flushScrollPosition, 150);
   }, [flushScrollPosition]);
   const interruptScrollRestore = useCallback(() => { restorePosition.current = null; }, []);
+  const noteScrollIntent = useCallback(() => {
+    scrollIntent.current = true;
+    interruptScrollRestore();
+  }, [interruptScrollRestore]);
   useLayoutEffect(() => {
     const saved = readTranscriptPosition(id);
+    scrollIntent.current = false;
     visiblePosition.current = saved;
     restorePosition.current = saved?.kind === "history" ? saved : null;
     follow.current = !restorePosition.current;
@@ -210,21 +224,24 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     const current = new AbortController();
     olderRequest.current = current;
     setEarlier(true);
+    setEarlierError("");
     try {
       const page = await api<Page>(`/api/sessions/${id}/history?cursor=${encodeURIComponent(position.next_cursor)}`, undefined, current.signal);
       if (current.signal.aborted) return;
       if (page.source !== position.source) {
+        setEarlierError("The history source changed.");
         void refresh();
         return;
       }
       const element = scroller.current;
-      if (element?.clientHeight) {
+      if (element?.clientHeight && !follow.current) {
         const anchor = visibleTranscriptRow(element);
         prependAnchor.current = {
           node: anchor?.node, offset: anchor?.offset ?? 0, heightBelow: element.scrollHeight - element.scrollTop,
         };
       }
-      const nextCursor = page.next_cursor === position.next_cursor ? null : page.next_cursor;
+      previousCursors.current.add(position.next_cursor);
+      const nextCursor = page.next_cursor && !previousCursors.current.has(page.next_cursor) ? page.next_cursor : null;
       historyPosition.current = { source: page.source, next_cursor: nextCursor, depth: position.depth + 1 };
       setHasEarlier(Boolean(nextCursor));
       historyRenderPending.current = true;
@@ -232,7 +249,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       setError("");
       page.items.filter(item => item.type !== "turn").forEach(item => loadedIds.current.add(item.id));
     } catch (e) {
-      if (!current.signal.aborted) setError((e as Error).message);
+      if (!current.signal.aborted) setEarlierError((e as Error).message);
     } finally {
       if (olderRequest.current === current) {
         olderRequest.current = null;
@@ -265,7 +282,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       const cursor = position.next_cursor;
       const budget = Math.min(target.depth + 8, 100);
       if (!node && canSearch && olderRequest.current) return;
-      if (!node && canSearch && cursor && restoreCursors.current.size < budget && !restoreCursors.current.has(cursor)) {
+      if (!node && canSearch && !earlierError && cursor && restoreCursors.current.size < budget && !restoreCursors.current.has(cursor)) {
         restoreCursors.current.add(cursor);
         void older();
         lastScrollTop.current = element.scrollTop;
@@ -280,7 +297,11 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
     }
     lastScrollTop.current = element.scrollTop;
-  }, [older]);
+    if (active && !find.trim() && !earlierError && position.next_cursor && position.depth < INITIAL_HISTORY_PAGES &&
+        element.scrollHeight <= element.clientHeight + EARLIER_THRESHOLD) {
+      void older();
+    }
+  }, [active, earlierError, find, older]);
   // ResizeObserver can run after history refs advance but before React commits the corresponding rows.
   useLayoutEffect(() => { historyRenderPending.current = false; }, [items]);
   useLayoutEffect(syncScroll, [syncScroll, active, items, session?.messages, earlier, error]);
@@ -299,15 +320,28 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
     const resized = columnWidth.current !== null && width !== columnWidth.current;
     if (resized || (hidden.current && visiblePosition.current)) { syncScroll(); return; }
     if (top === lastScrollTop.current) return;
+    if (follow.current && !scrollIntent.current) {
+      element.scrollTop = Math.max(0, scrollHeight - clientHeight);
+      lastScrollTop.current = element.scrollTop;
+      return;
+    }
     columnWidth.current = width;
     hidden.current = false;
     interruptScrollRestore();
-    const loadEarlier = hasEarlier && active && !find.trim() && top < lastScrollTop.current && top <= 160 && scrollHeight > clientHeight;
+    const loadEarlier = hasEarlier && active && !find.trim() && top < lastScrollTop.current && top <= EARLIER_THRESHOLD && scrollHeight > clientHeight;
     lastScrollTop.current = top;
     follow.current = !loadEarlier && scrollHeight - top - clientHeight < 100;
     setFollowing(follow.current);
     rememberScrollPosition();
     if (loadEarlier) void older();
+  };
+  const loadFromTop = (element: HTMLDivElement) => {
+    if (!active || !hasEarlier || earlierError || find.trim() || !element.clientHeight || element.scrollTop > 1 ||
+        historyRenderPending.current || olderRequest.current) return false;
+    follow.current = false;
+    setFollowing(false);
+    void older();
+    return true;
   };
   const saveRequest = (value: PendingRequest | null) => { request.current = value; if (value) localStorage.setItem(`pending:${id}`, JSON.stringify(value)); else localStorage.removeItem(`pending:${id}`); };
   const deliveryMode = mode === "steer" && session?.status !== "active" ? "queue" : mode;
@@ -325,7 +359,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       localStorage.setItem(`attachments:${id}`, JSON.stringify(storedFiles.filter(a => !submittedFiles.includes(a.id))));
       window.dispatchEvent(new CustomEvent("codex:message-sent", { detail: { id, text: submitted, attachments: submittedFiles } }));
       setDraft(current => current === submitted ? "" : current); saveRequest(null);
-      interruptScrollRestore(); follow.current = true; setFollowing(true); rememberScrollPosition();
+      interruptScrollRestore(); scrollIntent.current = false; follow.current = true; setFollowing(true); rememberScrollPosition();
       setSession(current => current ? { ...current, messages: [...(current.messages ?? []).filter(m => m.id !== result.id), result] } : current);
       setReceipt(result.status === "delivered" ? "Message delivered" : (result.mode ?? deliveryMode) === "steer" ? "Steering pending delivery" : session?.status === "active" ? "Waiting for current work to finish" : "Follow-up iteration queued");
       void refresh(); onChange();
@@ -367,19 +401,45 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const runEndings = useMemo(() => new Map(runs.filter(run => run.files.length).map(run => [run.lastItemId, run])), [runs]);
   const pending = session?.messages?.filter(m => !["delivered", "cancelled"].includes(m.status)) ?? [];
   const jump = () => {
-    interruptScrollRestore(); follow.current = true; setFollowing(true); rememberScrollPosition();
-    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
+    interruptScrollRestore();
+    scrollIntent.current = false;
+    follow.current = true;
+    setFollowing(true);
+    syncScroll();
+    rememberScrollPosition();
   };
   return <>
     <header className="session-header"><div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-line bg-code"><SquareTerminal className="size-[17px] text-muted" /></div><div className="min-w-0 flex-1"><h1 className="truncate text-[14px] font-semibold" title={session?.title}>{session?.title ?? "Loading session..."}</h1><div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-faint"><span title={session?.cwd} className="max-w-60 truncate">{project(session?.cwd ?? "")}</span>{session?.model && <span>{session.model}</span>}{session && <Status status={session.status} />}</div></div><div className="flex shrink-0 gap-0.5">{headerActions}{session?.status === "active" && <button className="secondary-button mr-2 !border-transparent !bg-transparent !text-ink" aria-label="Stop agent" disabled={stopping} onClick={() => void stop()}><Square className="size-3 fill-current" />{stopping ? "Stopping..." : "Stop"}</button>}{!onReviewChanges && <button className="icon-button" aria-label="Review changes" title="Review run changes" onClick={() => reviewChanges(runs.at(-1)?.id)}><FileDiff className="size-4" /></button>}<button className="icon-button" aria-label="Search conversation" title="Find in conversation (Ctrl F)" onClick={() => { setSearchOpen(!searchOpen); requestAnimationFrame(() => search.current?.focus()); }}><Search className="size-4" /></button><button className="icon-button hidden sm:flex" aria-label={expanded ? "Collapse tools" : "Expand tools"} title={expanded ? "Collapse tools" : "Expand tools"} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronsDownUp className="size-4" /> : <ChevronsUpDown className="size-4" />}</button>{!embedded && <button className="icon-button" aria-label={isPinned ? "Unpin session" : "Pin session"} title={isPinned ? "Unpin session" : "Pin session"} onClick={togglePin}><Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} /></button>}<button className={`icon-button ${info ? "bg-hover" : ""}`} aria-label="Session details" aria-expanded={info} title="Session details" onClick={() => setInfo(!info)}><Info className="size-4" /></button></div></header>
     {reviewRun !== null && <Suspense fallback={<Loading label="Opening changes" />}><Changes runs={runs} initialRun={reviewRun} close={() => setReviewRun(null)} /></Suspense>}
     {info && session && <Suspense fallback={<Loading label="Opening session details" />}><SessionDetails key={id} session={session} close={() => setInfo(false)} /></Suspense>}
     {searchOpen && <div className="conversation-search"><Search className="size-3.5 text-faint" /><input ref={search} aria-label="Find in conversation" placeholder="Find in loaded conversation..." value={find} onChange={e => setFind(e.target.value)} onKeyDown={e => { if (e.key === "Enter") navigateMatch(match + (e.shiftKey ? -1 : 1)); }} className="min-w-0 flex-1 bg-transparent text-xs outline-none" /><span className="whitespace-nowrap text-[11px] text-faint">{deferredFind ? matchIds.size ? `${Math.min(match + 1, matchIds.size)} / ${matchIds.size}` : "No matches" : ""}</span><button className="icon-button" aria-label="Previous match" disabled={!matchIds.size} onClick={() => navigateMatch(match - 1)}><ChevronUp className="size-3.5" /></button><button className="icon-button" aria-label="Next match" disabled={!matchIds.size} onClick={() => navigateMatch(match + 1)}><ChevronDown className="size-3.5" /></button><button className="icon-button" aria-label="Close conversation search" onClick={() => { setSearchOpen(false); setFind(""); }}><X className="size-3.5" /></button></div>}
-    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} onWheel={interruptScrollRestore} onTouchStart={interruptScrollRestore} onPointerDown={interruptScrollRestore} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); rememberScrollPosition(); } }} onScroll={event => onScroll(event.currentTarget)} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div className="relative flex min-h-0 flex-1 flex-col"><div ref={scroller} role="region" aria-label="Conversation history" tabIndex={0}
+      onWheel={event => {
+        noteScrollIntent();
+        if (event.deltaY < 0) loadFromTop(event.currentTarget);
+      }}
+      onTouchStart={event => {
+        noteScrollIntent();
+        touchStartY.current = event.currentTarget.scrollTop <= 1 ? event.touches[0]?.clientY ?? null : null;
+      }}
+      onTouchEnd={event => {
+        const start = touchStartY.current;
+        touchStartY.current = null;
+        if (start !== null && (event.changedTouches[0]?.clientY ?? start) - start > 35) loadFromTop(event.currentTarget);
+      }}
+      onTouchCancel={() => { touchStartY.current = null; }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget) return;
+        const towardsEarlier = ["ArrowUp", "PageUp", "Home"].includes(event.key);
+        if (towardsEarlier || ["ArrowDown", "PageDown", "End", " "].includes(event.key)) noteScrollIntent();
+        if ((towardsEarlier || event.key === " " && event.shiftKey) && loadFromTop(event.currentTarget)) event.preventDefault();
+      }}
+      onPointerDown={noteScrollIntent} onClickCapture={event => { if ((event.target as Element).closest("button[aria-expanded], summary")) { follow.current = false; setFollowing(false); rememberScrollPosition(); } }} onScroll={event => onScroll(event.currentTarget)} className="session-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]">
       <div ref={transcriptColumn} className="conversation-column pb-8 pt-3">
         {(session?.parent_id || launchChild) && <div className="mb-3 flex items-center justify-between gap-3 text-[11px] text-faint">{session?.parent_id ? <button className="flex items-center gap-1.5 hover:text-ink" onClick={() => select?.(session.parent_id!)}><GitBranch className="size-3.5" />Back to parent</button> : <span />}{launchChild && <button className="flex items-center gap-1.5 hover:text-ink" onClick={launchChild}><GitBranch className="size-3.5" />Launch subagent</button>}</div>}
         {!onResources && <Subagents id={id} agents={children} select={select} />}
-        {hasEarlier && <button disabled={earlier} className="earlier-button" onClick={() => void older()}>{earlier ? <Loading label="Loading earlier turns" /> : <><Clock3 className="size-3.5" />Load earlier conversation<ChevronUp className="size-3.5" /></>}</button>}
+        {earlier && <div className="mb-2 text-center"><Loading label="Loading earlier messages" /></div>}
+        {earlierError && <div className="notice my-3"><Info className="size-4 shrink-0" /><p className="text-xs">{earlierError}</p><button className="ml-auto text-xs underline" onClick={() => void older()}>Retry earlier messages</button></div>}
         {(error || warning) && <div className="notice my-3"><Info className="size-4 shrink-0" /><p className="text-xs">{error || warning}</p>{error && <button className="ml-auto text-xs underline" onClick={() => void refresh()}>Retry</button>}</div>}
         {loading && <div className="space-y-5 py-8"><div className="skeleton ml-auto h-20 w-3/4 rounded-2xl" /><div className="space-y-2"><div className="skeleton h-3 w-1/3 rounded" /><div className="skeleton h-3 w-full rounded" /><div className="skeleton h-3 w-5/6 rounded" /></div></div>}
         {!loading && !items.length && !error && <div className="py-14 text-center"><MessageEmpty /><h2 className="mt-4 text-sm font-medium">This conversation is ready</h2><p className="mt-2 text-xs text-faint">Send a message below to continue with Codex.</p></div>}

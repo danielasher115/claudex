@@ -37,7 +37,7 @@ def local_path(href, cwd, origin, aliases=()):
         elif parsed.scheme in ("http", "https"):
             bases = [urlsplit(value) for value in (origin, *aliases)]
             try:
-                loopback = parsed.hostname in {"localhost", "codex.localhost"} or ipaddress.ip_address(parsed.hostname or "").is_loopback
+                loopback = parsed.hostname in {"localhost", "claudex.localhost"} or ipaddress.ip_address(parsed.hostname or "").is_loopback
             except ValueError:
                 loopback = False
             if not loopback or (parsed.scheme, parsed.hostname, parsed.port) not in [(base.scheme, base.hostname, base.port) for base in bases] or parsed.username or parsed.password:

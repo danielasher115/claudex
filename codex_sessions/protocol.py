@@ -15,7 +15,7 @@ from .context import capture, merge, report as report_context, report_request
 from .inheritance import conversation_inputs
 from .delivery import resolve_send
 from .turns import Turns
-from .guide import read_skill, SKILL_URI
+from .guide import SKILL_NAME, SKILL_URI, read_skill
 from .output import OBSERVATIONS, observation, validate_options
 from .worker_policy import DELEGATION_INSTRUCTIONS, GATEWAY_CONTROLS
 
@@ -67,7 +67,7 @@ class Protocol:
 
     async def _dispatch(self, method, params):
         if method == "protocol.guide":
-            return {"name": "codex-agents", "uri": SKILL_URI, "mimeType": "text/markdown", "content": read_skill()}
+            return {"name": SKILL_NAME, "uri": SKILL_URI, "mimeType": "text/markdown", "content": read_skill()}
         if method == "artifacts.put":
             return await asyncio.to_thread(self.artifacts.put, params)
         if method == "artifacts.get":

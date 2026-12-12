@@ -1,4 +1,4 @@
-_codex_sessions_complete()
+_claudex_complete()
 {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
     local command="" command_index=0 word candidate i
@@ -45,4 +45,4 @@ _codex_sessions_complete()
     while IFS= read -r candidate; do COMPREPLY+=("$candidate"); done < <(compgen -W "$choices" -- "$cur")
 }
 
-complete -F _codex_sessions_complete claudex codex-sessions codex-session
+complete -F _claudex_complete claudex

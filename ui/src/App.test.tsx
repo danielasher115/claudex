@@ -79,7 +79,9 @@ test("a refresh beyond the loaded window resets pagination so intervening histor
   act(() => eventSource.onmessage?.({ data: JSON.stringify(snapshot()) }));
   await screen.findByText("Latest window after many updates");
   expect(screen.queryByText("The queue is ready.")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /Load earlier conversation/ }));
+  const history = screen.getByRole("region", { name: "Conversation history" });
+  Object.defineProperty(history, "clientHeight", { value: 400 });
+  fireEvent.wheel(history, { deltaY: -160 });
   expect(await screen.findByText("Intervening history")).toBeTruthy();
 });
 
@@ -169,5 +171,5 @@ test("switching recorded and live history does not duplicate messages", async ()
   act(() => eventSource.onmessage?.({ data: JSON.stringify(offline) }));
   await screen.findByText("Recorded history");
   expect(screen.getAllByText("The queue is ready.")).toHaveLength(1);
-  expect(screen.getByRole("button", { name: /Load earlier conversation/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Load earlier conversation/ })).toBeNull();
 });
