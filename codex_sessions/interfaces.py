@@ -4,7 +4,7 @@ from .output import OBSERVATIONS, SELECTABLE_FIELDS
 
 PROPERTIES = {
     "prompt": {"type": "string", "description": "The complete task for the agent."},
-    "name": {"type": "string"}, "cwd": {"type": "string"}, "model": {"type": "string", "description": "Exact ID from models_list, or a task-tier alias: sonnet, opus, haiku, fable. Aliases select OpenAI models, not Claude. Omit for the latest available coding workhorse."},
+    "name": {"type": "string"}, "cwd": {"type": "string"}, "model": {"type": "string", "description": "Use a family name from models_list, such as astra, sol, luna or terra. It selects the latest advertised model in that family. Use an exact versioned ID only if the user asks for a specific version. Omit to use Claudex's default or inherited model."},
     "sandbox": {"type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"]},
     "approval-policy": {"type": "string"}, "developer-instructions": {"type": "string"}, "base-instructions": {"type": "string"},
     "config": {"type": "object"}, "effort": {"type": "string", "description": "Defaults to high. The Astra Fable/Opus and Sol Opus/Sonnet role comparisons assume the highest supported effort from models_list. Use an advertised native effort when overriding; children inherit an explicit parent effort."}, "output_schema": {"type": "object"},
@@ -26,7 +26,7 @@ def tools(native=False):
     thread = {"thread_id": {"type": "string"}}
     operations = [
         ("protocol_guide", "Read the bundled Claudex skill before using this gateway: launch, model selection, attachments, context inheritance, list/attach recovery, steer versus queue, waiting, exact-task cancellation and group Stop.", {}, []),
-        ("models_list", "List live Codex model IDs, recommended default, reasoning efforts, image support, and approximate Claude task-tier aliases. Call before choosing a delegated worker.", {"refresh": {"type": "boolean"}}, []),
+        ("models_list", "List Codex family names (model_aliases), their current model IDs, supported efforts, image support, and approximate Claude task tiers.", {"refresh": {"type": "boolean"}}, []),
         ("agents_launch", "Launch an asynchronous Codex agent. Returns a persistent thread_id immediately. External callers can set parent_id to inherit attachments and sandbox constraints. Workers delegate through native Codex subagents.", launch, ["prompt"]),
         ("agents_send", "Recommended: submit guidance to the current run without stopping the agent. Steering is the active default. mode=queue holds the message until current work finishes, then starts a follow-up iteration; it may wait a long time. Idle agents start a new iteration. Attach artifact IDs or files.", {**thread, "text": {"type": "string"}, "mode": SEND_MODE, "expected_turn_id": SEND_TARGET, "attachments": PROPERTIES["attachments"], **({} if native else {"files": PROPERTIES["files"]}), "request_id": PROPERTIES["request_id"]}, ["thread_id", "text"]),
         ("agents_steer", "Send an existing queued message to the active turn now, preserving its message_id, attachments and original task handle. Read agents_status for active_turn_id and supply it as expected_turn_id. Does not create or resend a message.", {**thread, "message_id": {"type": "string"}, "expected_turn_id": {"type": "string"}}, ["thread_id", "message_id", "expected_turn_id"]),

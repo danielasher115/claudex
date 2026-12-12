@@ -17,8 +17,10 @@ settings and inherited rules, memories and skills remain available. Keep using t
 
 ## Start work
 
-Call `models_list` to see the runtime's actual model IDs, supported efforts and approximate Claude task tiers. The default coding
-model is the latest advertised workhorse; the gateway's default effort is **high**.
+When setting `model` in `agents_launch`, use a short Codex family name such as `astra`, `sol`, `luna` or `terra`.
+Claudex resolves the name to the latest advertised version in that family. Use a versioned model ID only when the user asks for a specific version.
+Use `models_list` to see the available names in `model_aliases`, the IDs they resolve to, and the supported reasoning efforts.
+Omit `model` to use Claudex's default or inherited selection. The gateway's default effort is **high**.
 `sonnet`, `opus`, `fable` and `haiku` are convenience task-tier aliases for OpenAI models, not Claude execution or measured equivalence.
 At maximum Codex reasoning effort, use Astra for Fable / Opus-style work and Sol for Opus / Sonnet-style work.
 Select the highest supported native effort from `models_list` for these comparisons, such as `xhigh`; use `max` only if advertised.
@@ -35,7 +37,7 @@ The task is `prompt`, and prepared artifact IDs go in `attachments`.
   "name": "Implementation review",
   "cwd": "/absolute/path/to/project",
   "sandbox": "read-only",
-  "model": "sonnet",
+  "model": "sol",
   "effort": "high",
   "files": ["/absolute/path/to/design.pdf", "/absolute/path/to/error.png"],
   "session_summary": "The current goal, decisions, constraints and completed work needed by this reviewer.",

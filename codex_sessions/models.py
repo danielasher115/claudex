@@ -26,15 +26,18 @@ class Models:
             def model_id(row):
                 return row.get("model") or row["id"]
 
-            def newest(*families):
-                matches = []
-                for row in rows:
-                    match = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)", model_id(row))
-                    if match and match[2] in families:
-                        matches.append((tuple(map(int, match[1].split("."))), row))
-                return max(matches, key=lambda candidate: candidate[0])[1] if matches else None
-
-            default = newest("sol", "codex") or next((m for m in rows if m.get("isDefault")), rows[0])
+            families = {}
+            for row in rows:
+                match = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)", model_id(row))
+                if not match:
+                    continue
+                version = tuple(map(int, match[1].split(".")))
+                family = match[2]
+                if family not in families or version > families[family][0]:
+                    families[family] = (version, row)
+            workhorse = max((candidate for family, candidate in families.items() if family in ("sol", "codex")),
+                            key=lambda candidate: candidate[0], default=None)
+            default = workhorse[1] if workhorse else next((row for row in rows if row.get("isDefault")), rows[0])
             models = []
             for row in rows:
                 model = model_id(row)
@@ -47,13 +50,14 @@ class Models:
                                "efforts": efforts, "default_effort": "high" if "high" in efforts else row.get("defaultReasoningEffort", "medium"), "runtime_default_effort": row.get("defaultReasoningEffort"),
                                "modalities": row.get("inputModalities", ["text"]), "tier": tier, "claude_comparison": comparison, "legacy": "Older" in row.get("description", "") or "Previous" in row.get("description", "")})
             balanced = model_id(default)
-            frontier, fast = newest("astra"), newest("luna")
             aliases = {"sonnet": balanced}
-            if frontier:
-                aliases.update(opus=model_id(frontier), fable=model_id(frontier))
-            if fast:
-                aliases["haiku"] = model_id(fast)
-            self.cached = {"default_model": balanced, "default_effort": next(m["default_effort"] for m in models if m["id"] == balanced), "models": models, "claude_aliases": aliases,
+            model_aliases = {family: model_id(row) for family, (_, row) in sorted(families.items())}
+            if "astra" in model_aliases:
+                aliases.update(opus=model_aliases["astra"], fable=model_aliases["astra"])
+            if "luna" in model_aliases:
+                aliases["haiku"] = model_aliases["luna"]
+            self.cached = {"default_model": balanced, "default_effort": next(m["default_effort"] for m in models if m["id"] == balanced),
+                           "models": models, "model_aliases": model_aliases, "claude_aliases": aliases,
                            "comparison_note": "Claude comparisons describe similar task roles, not measured capability equivalence. These launches always use Codex/OpenAI models.",
                            "sources": ["https://developers.openai.com/api/docs/models", "https://developers.openai.com/api/docs/guides/model-selection", "https://platform.claude.com/docs/en/models/overview"]}
             self.at = time.monotonic()
@@ -64,12 +68,13 @@ class Models:
         if not requested:
             return catalog["default_model"]
         if not isinstance(requested, str):
-            raise ValueError("model must be a model ID or Claude task-tier alias")
+            raise ValueError("model must be a Codex family name, exact model ID or Claude task-tier alias")
+        requested = requested.strip()
         alias = requested.lower().split("[", 1)[0]
         match = re.search(r"(?:^|[.:])claude-(sonnet|opus|haiku|fable)(?:-|$)", alias)
         if match:
             alias = match.group(1)
-        resolved = catalog["claude_aliases"].get(alias, requested)
+        resolved = catalog["model_aliases"].get(alias) or catalog["claude_aliases"].get(alias, requested)
         if resolved not in {m["id"] for m in catalog["models"]}:
             raise ValueError(f"Model {requested} is not available in this Codex catalog. Call models.list for available IDs.")
         return resolved

@@ -7,7 +7,7 @@ in the dashboard. Codex workers use native Codex subagents for their own delegat
 
 | Operation | Purpose |
 | --- | --- |
-| `models.list` | Read the live Codex catalog, reasoning efforts, image support, and approximate Claude task aliases |
+| `models.list` | Read Codex family aliases, model IDs, reasoning efforts, image support, and approximate Claude task aliases |
 | `artifacts.put` / `artifacts.get` | Prepare or inspect an immutable attachment |
 | `agents.launch` | Start a root or delegated child agent asynchronously |
 | `agents.send` | Steer an active turn by default, or queue a new turn when idle |
@@ -97,9 +97,10 @@ which fields this gateway sends when it differs from newer documentation.
 
 ## Model selection
 
-`models.list` reads the catalog exposed by your connected runtime. Exact advertised model IDs work. Claude-oriented task aliases
-such as `sonnet`, `opus`, `fable`, and `haiku` choose approximate Codex task roles; they do not execute Claude models or imply benchmark equivalence.
-The model picker shows the current mapping. An explicit request takes precedence over defaults, and existing chats retain their model.
+`models.list` reads the catalog exposed by your connected runtime. Its `model_aliases` map shows which ID each short family name selects.
+Pass a family name such as `astra`, `sol`, `luna`, or `terra` to launch the latest advertised version in that family.
+Reserve exact model IDs for requests that specify a version. Claude-oriented aliases such as `sonnet`, `opus`, `fable`, and `haiku` describe approximate Codex task roles.
+The model picker shows the advertised IDs. An explicit request takes precedence over defaults, and existing chats retain their model.
 
 At maximum Codex reasoning effort, Astra fills Fable / Opus-style roles and Sol fills Opus / Sonnet-style roles.
 For these comparisons, select the highest supported native effort advertised by `models.list`, such as `xhigh`; use `max` only if advertised.

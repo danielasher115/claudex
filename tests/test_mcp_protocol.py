@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from test_mcp_tasks import THREAD, TURN, Gateway
 
@@ -47,6 +48,8 @@ def test_legacy_initialization_uses_claudex_and_old_tool_names_are_rejected():
         initialized = (await bridge.handle(request("initialize", {"protocolVersion": "2025-11-25"}, modern=False)))["result"]
         assert initialized["protocolVersion"] == "2025-11-25"
         assert initialized["serverInfo"]["name"] == "claudex"
+        assert "use a family name such as astra, sol" in initialized["instructions"]
+        assert "only if the user asks for a specific version" in initialized["instructions"]
         assert initialized["capabilities"] == {"tools": {}, "resources": {}}
         for name in ("codex", "codex-reply"):
             result = (await bridge.handle(request("tools/call", {"name": name, "arguments": {"prompt": "Work"}}, modern=False)))["result"]
@@ -54,6 +57,41 @@ def test_legacy_initialization_uses_claudex_and_old_tool_names_are_rejected():
             assert result["structuredContent"] == {"error": "Unknown tool"}
             assert "resultType" not in result
         assert gateway.calls == []
+    asyncio.run(check())
+
+
+def test_mcp_launch_resolves_family_names_and_preserves_version_pins(tmp_path):
+    from test_protocol import AgentRuntime, service
+
+    async def check():
+        class Runtime(AgentRuntime):
+            async def call(self, method, params=None):
+                result = await super().call(method, params)
+                if method == "model/list":
+                    result["data"].append({**result["data"][0], "id": "gpt-6.3-astra", "model": "gpt-6.3-astra"})
+                return result
+
+        gateway = service(tmp_path)
+        gateway.rpc = Runtime()
+        bridge = Bridge(gateway.protocol.dispatch)
+
+        async def tool(name, arguments):
+            response = await bridge.handle(request("tools/call", {"name": name, "arguments": arguments}, modern=False))
+            result = response["result"]
+            assert not result.get("isError")
+            return result["structuredContent"]
+
+        catalog = await tool("models_list", {})
+        assert catalog["model_aliases"]["astra"] == "gpt-6.3-astra"
+        for model, resolved in (("astra", "gpt-6.3-astra"), ("gpt-6-astra", "gpt-6-astra")):
+            receipt = await tool("agents_launch", {
+                "prompt": "Return an implementation summary", "cwd": str(tmp_path), "inherit_context": False, "model": model,
+            })
+            assert receipt["requested_model"] == model
+            assert receipt["model"] == resolved == gateway.rpc.launched[-1]["model"]
+            recorded = json.loads(gateway.protocol.agent(receipt["thread_id"])["request_json"])
+            assert recorded["requested_model"] == model and recorded["model"] == resolved
+
     asyncio.run(check())
 
 

@@ -45,12 +45,20 @@ def test_aliases_follow_newest_available_runtime_models(tmp_path):
                 base = result["data"]
                 def model(name):
                     return {**base[0], "id": name, "model": name, "displayName": name}
-                result["data"] = [model("gpt-6.2-astra"), model("gpt-6.3-astra"), model("gpt-6.2-sol"), model("gpt-6.1-luna"), *base]
+                result["data"] = [model("gpt-6.2-astra"), model("gpt-6.3-astra"), model("gpt-6.2-sol"), model("gpt-6.1-luna"),
+                                  model("gpt-6.10-terra"), model("gpt-6.9-terra"), *base]
             return result
         instance.rpc.call = call
         assert await instance.models.resolve("opus") == "gpt-6.3-astra"
         assert await instance.models.resolve("fable") == "gpt-6.3-astra"
         assert await instance.models.resolve("haiku") == "gpt-6.1-luna"
         assert await instance.models.resolve("sonnet") == "gpt-6.2-sol"
+        catalog = await instance.models.get()
+        assert catalog["model_aliases"] == {
+            "astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol", "luna": "gpt-6.1-luna", "terra": "gpt-6.10-terra",
+        }
+        for name, expected in catalog["model_aliases"].items():
+            assert await instance.models.resolve(name) == expected
+        assert await instance.models.resolve(" Astra ") == "gpt-6.3-astra"
         assert await instance.models.resolve("gpt-6-astra") == "gpt-6-astra"
     asyncio.run(check())

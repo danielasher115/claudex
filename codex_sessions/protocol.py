@@ -380,7 +380,8 @@ class Protocol:
                 if body.get("sandbox") not in (None, "read-only") or (body.get("config") or {}).get("sandbox_mode") not in (None, "read-only"):
                     raise ValueError("A Claude plan-mode caller cannot launch a writable Codex agent")
                 sandbox = "read-only"
-            preferred_model = body.get("model") or parent_request.get("model")
+            requested_model = body.get("model")
+            preferred_model = requested_model or parent_request.get("model")
             inherited_model = context.get("settings", {}).get("model")
             inherited_name = inherited_model.split("[", 1)[0] if isinstance(inherited_model, str) else ""
             if not preferred_model and (inherited_name in ("sonnet", "opus", "haiku", "fable") or re.search(r"(?:^|[.:])claude-(sonnet|opus|haiku|fable)-", inherited_name)):
@@ -410,7 +411,8 @@ class Protocol:
                 result = await self.service.rpc.call("thread/start", params)
                 session_id = result["thread"]["id"]
                 name = str(body.get("name") or prompt.splitlines()[0])[:180]
-                stored = {**parent_request, **body, "attachments": ids, "model": model, "effort": effort, "context": context, "inherit_context": inherit_context}
+                stored = {**parent_request, **body, "attachments": ids, "model": model, "requested_model": requested_model,
+                          "effort": effort, "context": context, "inherit_context": inherit_context}
                 self.service.db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", (session_id, parent_id, name, depth, max_depth, max_children, sandbox, str(cwd), None, time.time(), json.dumps(stored)))
                 self.service.db.execute("INSERT OR IGNORE INTO managed VALUES (?)", (session_id,))
                 self.service.db.execute("UPDATE launch_requests SET session_id=? WHERE id=?", (session_id, request_id)); self.service.db.commit()
@@ -426,7 +428,7 @@ class Protocol:
                 self.service.db.execute("UPDATE launch_requests SET state='running' WHERE id=?", (request_id,)); self.service.db.commit()
                 self.service.thread_lifecycle.acquired(session_id)
                 self.service.changed(session_id)
-                return {"thread_id": session_id, "turn_id": turn_id, "status": "running", "parent_id": parent_id, "name": name, "model": model, "effort": effort, "requested_model": body.get("model"), "attachments": [self.artifacts.get(a) for a in ids], "inherited_context": report_request(stored)}
+                return {"thread_id": session_id, "turn_id": turn_id, "status": "running", "parent_id": parent_id, "name": name, "model": model, "effort": effort, "requested_model": requested_model, "attachments": [self.artifacts.get(a) for a in ids], "inherited_context": report_request(stored)}
             except Exception as exc:
                 definite = isinstance(exc, RpcError) and exc.code is not None
                 self.service.db.execute("UPDATE launch_requests SET state=? WHERE id=?", ('failed' if definite else 'unconfirmed', request_id))

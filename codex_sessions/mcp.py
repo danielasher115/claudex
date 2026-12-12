@@ -16,7 +16,9 @@ LEGACY = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 INFO = {"name": "claudex", "version": __version__}
 INSTRUCTIONS = (
     "Claudex launches and manages local Codex agents. Read protocol_guide once for the bundled Claudex skill. "
-    "Use models_list for actual model IDs, then agents_launch with a focused prompt/session_summary; default effort is high. "
+    "When setting model in agents_launch, use a family name such as astra, sol, luna or terra from models_list.model_aliases. "
+    "Each family resolves to its latest advertised model. Use a versioned ID only if the user asks for a specific version. "
+    "Default effort is high. Give the agent a focused prompt and any needed session_summary. "
     "Codex is not a native Claude subagent: keep inherit_context=true for normal delegation so caller rules, memories, skills and "
     "a digest-checked public transcript reference are inherited. Inspect inherited_context enabled/counts/caller identity/warnings. "
     "inherit_context=false deliberately creates an isolated handoff; never use it silently to bypass an export error. "
