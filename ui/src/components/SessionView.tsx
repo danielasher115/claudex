@@ -7,7 +7,7 @@ import { usePreference } from "../preferences";
 import { findTranscriptRow, readTranscriptPosition, restoreTranscriptPosition, visibleTranscriptRow, writeTranscriptPosition, type TranscriptPosition } from "../transcriptScroll";
 import { Subagents } from "./Subagents";
 import { Loading, Status } from "./shared";
-import { AttachmentFeedback, AttachmentList, AttachmentPicker, useAttachments } from "./Attachments";
+import { AttachmentFeedback, AttachmentList, AttachmentPicker, ChatMediaGallery, useAttachments } from "./Attachments";
 import { Select } from "./Select";
 import { runChanges, type ChangedFile, type RunChanges } from "../changes";
 import { collectSources, type SessionSource } from "../sessionSources";
@@ -443,7 +443,9 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
         {(error || warning) && <div className="notice my-3"><Info className="size-4 shrink-0" /><p className="text-xs">{error || warning}</p>{error && <button className="ml-auto text-xs underline" onClick={() => void refresh()}>Retry</button>}</div>}
         {loading && <div className="space-y-5 py-8"><div className="skeleton ml-auto h-20 w-3/4 rounded-2xl" /><div className="space-y-2"><div className="skeleton h-3 w-1/3 rounded" /><div className="skeleton h-3 w-full rounded" /><div className="skeleton h-3 w-5/6 rounded" /></div></div>}
         {!loading && !items.length && !error && <div className="py-14 text-center"><MessageEmpty /><h2 className="mt-4 text-sm font-medium">This conversation is ready</h2><p className="mt-2 text-xs text-faint">Send a message below to continue with Codex.</p></div>}
-        <Transcript agents={children} items={items} expanded={expanded} matchedIds={matchIds} select={select} session={session} after={item => { const changes = runEndings.get(item.id); return changes ? <button type="button" className="run-changes-summary" aria-label={`Review changes for ${changes.prompt || "run"}`} onClick={() => reviewChanges(changes.id)}><FileDiff className="size-4 shrink-0 text-faint" /><span className="text-xs font-medium">{changes.files.length} file{changes.files.length === 1 ? "" : "s"} changed</span><ChangeCounts files={changes.files} /><span className="ml-auto text-xs text-faint">Review<ChevronRight className="ml-1 inline size-3.5" /></span></button> : null; }} />
+        <ChatMediaGallery sessionId={id} sources={sources}>
+          <Transcript agents={children} items={items} expanded={expanded} matchedIds={matchIds} select={select} session={session} after={item => { const changes = runEndings.get(item.id); return changes ? <button type="button" className="run-changes-summary" aria-label={`Review changes for ${changes.prompt || "run"}`} onClick={() => reviewChanges(changes.id)}><FileDiff className="size-4 shrink-0 text-faint" /><span className="text-xs font-medium">{changes.files.length} file{changes.files.length === 1 ? "" : "s"} changed</span><ChangeCounts files={changes.files} /><span className="ml-auto text-xs text-faint">Review<ChevronRight className="ml-1 inline size-3.5" /></span></button> : null; }} />
+        </ChatMediaGallery>
       </div>
     </div>{!following && <button className="jump-latest" onClick={jump}><ArrowDownToLine className="size-3.5" />Jump to latest</button>}</div>
     <div className="composer-area"><div className="conversation-column">

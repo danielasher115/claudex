@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi, type Mock } from "vitest";
-import type { Child, Item, Session } from "../api";
+import type { Artifact, Child, Item, Session } from "../api";
 import { SessionView } from "./SessionView";
 
 vi.mock("./BackgroundShells", () => ({ BackgroundShells: () => null }));
@@ -69,6 +69,67 @@ test("active default steering targets the current turn", async () => {
   await waitFor(() => expect(request.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
   const body = JSON.parse(String(request.mock.calls.find(([, init]) => init?.method === "POST")![1]?.body));
   expect(body).toMatchObject({ mode: "steer", expected_turn_id: "turn-now" });
+});
+
+test("chat media opens a gallery across messages and resolves linked videos in their original scope", async () => {
+  const file = (id: string, extension: string, kind: string, mime: string): Artifact => ({
+    id, name: id + "." + extension, kind, mime, size: 100, characters: 0, pages: null,
+    image_count: Number(kind === "image"), status: "prepared", content_url: "/api/artifacts/" + id + "/content",
+  });
+  const first = file("reference", "png", "image", "image/png");
+  const second = file("result", "jpg", "image", "image/jpeg");
+  const clip = file("walkthrough", "mp4", "video", "video/mp4");
+  const diagram = file("diagram", "png", "image", "image/png");
+  const notes = file("notes", "txt", "document", "text/plain");
+  items = [
+    { id: "prompt", type: "userMessage", text: "Review these", attachments: [first, notes] },
+    { id: "generated", type: "imageGeneration", images: [second] },
+    { id: "report", type: "agentMessage", text: "[Watch the walkthrough](/repo/walkthrough.mp4)" },
+    { id: "diagram", type: "agentMessage", text: "![Inline diagram](/repo/diagram.png)" },
+  ];
+  const fetchView = request.getMockImplementation()!;
+  request.mockImplementation((url, init) => url.endsWith("/files/preview")
+    ? Promise.resolve(response(JSON.parse(String(init?.body)).href === "/repo/diagram.png" ? diagram : clip))
+    : url.endsWith("/notes/preview") ? Promise.resolve(response({ text: "Reference notes", summary: "", images: [] }))
+    : fetchView(url, init));
+
+  render(<SessionView {...props} />);
+  const chat = within(screen.getByRole("region", { name: "Conversation history" }));
+  fireEvent.click(await chat.findByRole("button", { name: "Preview reference.png" }));
+  const dialog = await screen.findByRole("dialog", { name: "Preview of reference.png" });
+  expect(within(dialog).getByLabelText("Media position").textContent).toBe("1 / 4");
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  expect(await screen.findByRole("dialog", { name: "Preview of result.jpg" })).toBe(dialog);
+  expect(within(dialog).getByRole("img", { name: "result.jpg" })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Next media" }));
+  const video = await within(dialog).findByLabelText("walkthrough.mp4");
+  expect(video.tagName).toBe("VIDEO");
+  expect(within(dialog).getByLabelText("Media position").textContent).toBe("3 / 4");
+  const scoped = request.mock.calls.find(([url]) => url.endsWith("/files/preview"))!;
+  expect(scoped[0]).toBe("/api/sessions/a/files/preview");
+  expect(JSON.parse(String(scoped[1]?.body))).toEqual({ item_id: "report", href: "/repo/walkthrough.mp4" });
+  fireEvent.keyDown(video, { key: "ArrowLeft" });
+  expect(within(dialog).getByLabelText("Media position").textContent).toBe("3 / 4");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close dialog" }));
+
+  fireEvent.click(chat.getByRole("button", { name: "Watch the walkthrough" }));
+  const linked = await screen.findByRole("dialog", { name: "Preview of walkthrough.mp4" });
+  expect(within(linked).getByLabelText("Media position").textContent).toBe("3 / 4");
+  fireEvent.click(within(linked).getByRole("button", { name: "Previous media" }));
+  expect(await within(linked).findByRole("img", { name: "result.jpg" })).toBeTruthy();
+  fireEvent.click(within(linked).getByRole("button", { name: "Close dialog" }));
+
+  fireEvent.click(chat.getByRole("button", { name: "Inline diagram" }));
+  const inline = await screen.findByRole("dialog", { name: "Preview of diagram.png" });
+  expect(await within(inline).findByRole("img", { name: "diagram.png" })).toBeTruthy();
+  expect(within(inline).getByLabelText("Media position").textContent).toBe("4 / 4");
+  expect(within(inline).getByRole("button", { name: "Next media" }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(within(inline).getByRole("button", { name: "Close dialog" }));
+
+  fireEvent.click(chat.getByRole("button", { name: "Preview notes.txt" }));
+  const document = await screen.findByRole("dialog", { name: "Preview of notes.txt" });
+  expect(await within(document).findByText("Reference notes")).toBeTruthy();
+  expect(within(document).queryByRole("button", { name: "Next media" })).toBeNull();
 });
 
 test("the composer pill reuses native run patches and opens the matching diff", async () => {

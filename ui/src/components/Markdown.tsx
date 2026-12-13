@@ -1,14 +1,24 @@
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { Children, isValidElement, type ReactNode } from "react";
+import { Children, isValidElement, useContext, type ComponentProps, type ReactNode } from "react";
 import { CopyButton } from "./shared";
-import { FileLink, isLocalFileLink } from "./FileLinks";
+import { FileLink, fileLinkName, isLocalFileLink, MediaPreviewContext, useFileReference } from "./FileLinks";
 
 const components: Components = {
   pre: CodeBlock,
+  img: MarkdownImage,
   a: ({ children, href, title }) => <FileLink href={href ?? ""} title={title}>{children}</FileLink>,
 };
+
+function MarkdownImage({ node: _node, ...image }: ComponentProps<"img"> & ExtraProps) {
+  const gallery = useContext(MediaPreviewContext);
+  const reference = useFileReference();
+  if (gallery && reference && !reference.documentId && image.src && isLocalFileLink(image.src)) {
+    return <FileLink href={image.src} title={image.title}>{image.alt || fileLinkName(image.src)}</FileLink>;
+  }
+  return <img {...image} />;
+}
 
 export function fenced(text: string, language = "plaintext") {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map(match => match[0].length));

@@ -3,8 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { api, type Artifact } from "../api";
 import { CopyButton, Dialog, Loading } from "./shared";
 import { Markdown, fenced } from "./Markdown";
-import { fileLinkName, FileReferenceScope, resolveFilePreview, useFileReference } from "./FileLinks";
-import type { FamilySource } from "../useFamilyResources";
+import { fileLinkName, FileReferenceScope, mediaLinkKind, resolveFilePreview, useFileReference } from "./FileLinks";
+import type { SessionSource } from "../sessionSources";
 import "./FilePreview.css";
 
 type PreviewProps = { file: Artifact; close: () => void };
@@ -32,17 +32,21 @@ export function FilePreview({ file, close }: PreviewProps) {
     : <DocumentPreview key={file.id} file={file} close={close} />;
 }
 
-interface GalleryNavigation { index: number; total: number; previous?: () => void; next?: () => void }
+interface GalleryNavigation {
+  index: number; total: number; label: string; hasVideo: boolean; previous?: () => void; next?: () => void;
+}
+type GallerySource = SessionSource & { sessionId: string };
 
-export function SourceImagePreview({ images, initialIndex, close }: { images: FamilySource[]; initialIndex: number; close: () => void }) {
+export function MediaGalleryPreview({ sources, initialIndex, label, close }: { sources: GallerySource[]; initialIndex: number; label: string; close: () => void }) {
   const [index, setIndex] = useState(initialIndex);
-  const source = images[index];
-  const [loaded, setLoaded] = useState<{ source: FamilySource; file?: Artifact; error?: string }>();
+  const source = sources[index];
+  const [loaded, setLoaded] = useState<{ source: GallerySource; file?: Artifact; error?: string }>();
   useEffect(() => {
     if (source.file || !source.href) return;
     const request = new AbortController();
     void resolveFilePreview(source, source.href, request.signal).then(file => {
-      if (!request.signal.aborted) setLoaded(file.kind === "image" ? { source, file } : { source, error: "This source could not be opened as an image." });
+      if (!request.signal.aborted) setLoaded(file.kind === "image" || file.kind === "video"
+        ? { source, file } : { source, error: "This source could not be opened as media." });
     }).catch((failure: Error) => {
       if (!request.signal.aborted) setLoaded({ source, error: failure.message });
     });
@@ -50,32 +54,36 @@ export function SourceImagePreview({ images, initialIndex, close }: { images: Fa
   }, [source]);
   const resolved = loaded?.source === source ? loaded : undefined;
   const file = source.file ?? resolved?.file;
-  const navigation = images.length > 1 ? {
-    index, total: images.length,
+  const navigation = sources.length > 1 ? {
+    index, total: sources.length, label,
+    hasVideo: sources.some(entry => (entry.file?.kind ?? mediaLinkKind(entry.href ?? "")) === "video"),
     previous: index > 0 ? () => setIndex(current => Math.max(0, current - 1)) : undefined,
-    next: index + 1 < images.length ? () => setIndex(current => Math.min(images.length - 1, current + 1)) : undefined,
+    next: index + 1 < sources.length ? () => setIndex(current => Math.min(sources.length - 1, current + 1)) : undefined,
   } : undefined;
   return <MediaDialog file={file} name={file?.name ?? fileLinkName(source.href ?? source.name)}
-    path={file?.source_path ?? source.href} close={close} navigation={navigation} error={resolved?.error} />;
+    path={file?.source_path ?? source.href} close={close} navigation={navigation} error={resolved?.error}
+    linkedKind={source.href ? mediaLinkKind(source.href) : undefined} />;
 }
 
-function MediaDialog({ file, name, path, close, navigation, error }: {
-  file?: Artifact; name: string; path?: string; close: () => void; navigation?: GalleryNavigation; error?: string;
+function MediaDialog({ file, name, path, close, navigation, error, linkedKind }: {
+  file?: Artifact; name: string; path?: string; close: () => void; navigation?: GalleryNavigation; error?: string; linkedKind?: "image" | "video";
 }) {
   const contentUrl = file ? `/api/artifacts/${encodeURIComponent(file.id)}/content` : undefined;
-  const openLabel = file?.kind === "video" ? "Open video in new tab" : "Open image in new tab";
+  const kind = (file?.kind ?? linkedKind) === "video" ? "video" : "image";
+  const openLabel = `Open ${kind} in new tab`;
+  const itemLabel = navigation?.hasVideo ? "media" : "image";
   const navigate = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (!navigation || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const target = event.target as HTMLElement;
-    if (target.matches(".file-preview-media-scroll") && target.scrollWidth > target.clientWidth) return;
+    if (target.matches("video") || target.matches(".file-preview-media-scroll") && target.scrollWidth > target.clientWidth) return;
     const go = event.key === "ArrowLeft" ? navigation.previous : event.key === "ArrowRight" ? navigation.next : undefined;
     if (go) { event.preventDefault(); go(); }
   };
   return <Dialog title={`Preview of ${name}`} subtitle={path} close={close} onKeyDown={navigation ? navigate : undefined} className="file-preview file-preview-media" actions={<>
-    {navigation && <div className="file-preview-navigation" role="group" aria-label="Source images">
-      <button type="button" className="icon-button" aria-label="Previous image" title="Previous image (Left arrow)" aria-disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-4" /></button>
-      <output aria-label="Image position">{navigation.index + 1} / {navigation.total}</output>
-      <button type="button" className="icon-button" aria-label="Next image" title="Next image (Right arrow)" aria-disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-4" /></button>
+    {navigation && <div className="file-preview-navigation" role="group" aria-label={navigation.label}>
+      <button type="button" className="icon-button" aria-label={`Previous ${itemLabel}`} title={`Previous ${itemLabel} (Left arrow)`} aria-disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-4" /></button>
+      <output aria-label={navigation.hasVideo ? "Media position" : "Image position"}>{navigation.index + 1} / {navigation.total}</output>
+      <button type="button" className="icon-button" aria-label={`Next ${itemLabel}`} title={`Next ${itemLabel} (Right arrow)`} aria-disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-4" /></button>
     </div>}
     {contentUrl && <>
       <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>
@@ -83,7 +91,7 @@ function MediaDialog({ file, name, path, close, navigation, error }: {
     </>}
   </>}>
     {file && contentUrl ? <MediaViewport key={file.id} file={file} contentUrl={contentUrl} />
-      : <div className="p-5">{error ? <p role="alert" className="text-xs text-removed-ink">{error}</p> : <Loading label="Opening image" />}</div>}
+      : <div className="p-5">{error ? <p role="alert" className="text-xs text-removed-ink">{error}</p> : <Loading label={`Opening ${kind}`} />}</div>}
   </Dialog>;
 }
 

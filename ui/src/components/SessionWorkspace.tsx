@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { ChevronRight, CirclePlay, File, FileDiff, FileText, Flower2, GitBranch, Grid2X2, Image, Link2, List, Maximize2, Minimize2, PanelRight, Plus, Video, X } from "lucide-react";
 import { ago, exactTime, project, type Child, type Session } from "../api";
 import { ChangeCounts } from "./Diff";
-import { FileLink, fileLinkName, FileReferenceScope, isLocalFileLink } from "./FileLinks";
+import { FileLink, fileLinkName, FileReferenceScope, isLocalFileLink, mediaFilenameKind } from "./FileLinks";
 import { Select } from "./Select";
 import { Loading, Status } from "./shared";
 import { SessionView, type SessionResources, type SessionViewProps } from "./SessionView";
@@ -16,7 +16,7 @@ import { FAMILY_CHANGES_ID, familyRunId, type ChangedFile } from "../changes";
 
 const Changes = lazy(() => import("./Changes").then(module => ({ default: module.Changes })));
 const FilePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.FilePreview })));
-const SourceImagePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.SourceImagePreview })));
+const MediaGalleryPreview = lazy(() => import("./FilePreview").then(module => ({ default: module.MediaGalleryPreview })));
 type SourcePreview = { source: FamilySource } | { images: FamilySource[]; index: number };
 type OpenSource = (source: FamilySource, images: FamilySource[]) => void;
 const tabKinds = ["agents", "sources", "changes", "agent"] as const;
@@ -239,7 +239,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
       <button type="button" role="menuitem" disabled={!closed.current.length} onClick={reopenTab}>Reopen closed tab<kbd>Alt Shift T</kbd></button>
     </div></div>}
     {preview && <Suspense fallback={<Loading label="Opening source" />}>
-      {"images" in preview ? <SourceImagePreview images={preview.images} initialIndex={preview.index} close={() => setPreview(null)} />
+      {"images" in preview ? <MediaGalleryPreview sources={preview.images} initialIndex={preview.index} label="Source images" close={() => setPreview(null)} />
         : preview.source.file && <FileReferenceScope sessionId={preview.source.sessionId} itemId={preview.source.itemId}>
           <FilePreview file={preview.source.file} close={() => setPreview(null)} />
         </FileReferenceScope>}
@@ -291,8 +291,9 @@ function sourceType(source: FamilySource, filename: string): keyof typeof source
   const { file } = source;
   const mime = file?.mime?.toLowerCase() || "";
   const extension = filename.split(".").slice(1).at(-1)?.toLowerCase() || "";
-  if (file?.kind === "image" || mime.startsWith("image/") || /^(png|jpe?g|gif|webp|svg|avif|bmp|tiff?|heic|ico)$/.test(extension)) return "image";
-  if (file?.kind === "video" || mime.startsWith("video/") || /^(mp4|webm|mov|m4v|avi|mkv|mpg|mpeg|ogv)$/.test(extension)) return "video";
+  const media = mediaFilenameKind(filename);
+  if (file?.kind === "image" || mime.startsWith("image/") || media === "image") return "image";
+  if (file?.kind === "video" || mime.startsWith("video/") || media === "video") return "video";
   if (file?.kind === "document" || file?.kind === "transcript" || mime.startsWith("text/") || /^(pdf|docx?|pptx?|xlsx?|odt|ods|odp|md|markdown|txt|rtf|csv|tsv|log|jsonl?|ya?ml|toml|xml|ipynb)$/.test(extension)) return "document";
   if (source.href && /^https?:/i.test(source.href)) return "link";
   return "other";

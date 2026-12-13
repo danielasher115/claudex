@@ -5,6 +5,7 @@ import { Dialog, Loading } from "./shared";
 
 interface FileReference { sessionId: string; itemId: string; documentId?: string; documentPath?: string }
 const Reference = createContext<FileReference | null>(null);
+export const MediaPreviewContext = createContext<((sourceId: string, itemId?: string) => boolean) | null>(null);
 const FilePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.FilePreview })));
 
 export function useFileReference() { return useContext(Reference); }
@@ -40,6 +41,15 @@ export function fileLinkName(href: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
 
+export function mediaFilenameKind(name: string): "image" | "video" | undefined {
+  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|tiff?|heic|ico)$/i.test(name)) return "image";
+  if (/\.(mp4|webm|mov|m4v|avi|mkv|mpg|mpeg|ogv)$/i.test(name)) return "video";
+}
+
+export function mediaLinkKind(href: string) {
+  return mediaFilenameKind(fileLinkName(href));
+}
+
 export async function resolveFilePreview(reference: FileReference, href: string, signal: AbortSignal): Promise<Artifact> {
   const artifact = await api<Artifact>(`/api/sessions/${encodeURIComponent(reference.sessionId)}/files/preview`, {
     item_id: reference.itemId, href, document_id: reference.documentId, document_path: reference.documentPath,
@@ -49,6 +59,7 @@ export async function resolveFilePreview(reference: FileReference, href: string,
 
 export function FileLink({ href, title, children }: { href: string; title?: string; children: ReactNode }) {
   const reference = useContext(Reference);
+  const openMedia = useContext(MediaPreviewContext);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<Artifact | null>(null);
   const [error, setError] = useState("");
@@ -57,6 +68,7 @@ export function FileLink({ href, title, children }: { href: string; title?: stri
   const close = () => { request.current?.abort(); setOpen(false); };
   const preview = async () => {
     if (!reference) return;
+    if (!reference.documentId && openMedia && mediaLinkKind(href) && openMedia(`link:${href}`, reference.itemId)) return;
     request.current?.abort();
     const controller = new AbortController(); request.current = controller;
     setFile(null); setError(""); setOpen(true);

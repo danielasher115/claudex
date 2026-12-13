@@ -1,8 +1,32 @@
 import { FileText, Paperclip, X } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api, type Artifact } from "../api";
+import type { SessionSource } from "../sessionSources";
+import { isLocalFileLink, mediaLinkKind, MediaPreviewContext } from "./FileLinks";
 import { Loading } from "./shared";
 const FilePreview = lazy(() => import("./FilePreview").then(module => ({ default: module.FilePreview })));
+const MediaGalleryPreview = lazy(() => import("./FilePreview").then(module => ({ default: module.MediaGalleryPreview })));
+
+export function ChatMediaGallery({ sessionId, sources, children }: { sessionId: string; sources: SessionSource[]; children: ReactNode }) {
+  const [preview, setPreview] = useState<{ entries: (SessionSource & { sessionId: string })[]; index: number } | null>(null);
+  const latestSources = useRef(sources);
+  useLayoutEffect(() => { latestSources.current = sources; }, [sources]);
+  const open = useCallback((sourceId: string, itemId?: string) => {
+    const entries = latestSources.current.filter(({ file, href }) => file
+      ? file.kind === "image" || file.kind === "video"
+      : href && isLocalFileLink(href) && mediaLinkKind(href))
+      .map(source => ({ ...source, sessionId, itemId: source.id === sourceId && itemId ? itemId : source.itemId }));
+    const index = entries.findIndex(source => source.id === sourceId);
+    if (index === -1) return false;
+    setPreview({ entries, index });
+    return true;
+  }, [sessionId]);
+  return <><MediaPreviewContext.Provider value={open}>{children}</MediaPreviewContext.Provider>
+    {preview && <Suspense fallback={<Loading label="Opening preview" />}>
+      <MediaGalleryPreview sources={preview.entries} initialIndex={preview.index} label="Conversation media" close={() => setPreview(null)} />
+    </Suspense>}
+  </>;
+}
 
 export function useAttachments(key?: string) {
   const [files, setFiles] = useState<Artifact[]>(() => { try { return key ? JSON.parse(localStorage.getItem(key) ?? "[]") : []; } catch { return []; } });
@@ -34,9 +58,13 @@ export function AttachmentPicker({ attachments, inputRef }: { attachments: Retur
 
 export function AttachmentList({ files, remove, gallery = false }: { files: Artifact[]; remove?: (id: string) => void; gallery?: boolean }) {
   const [preview, setPreview] = useState<Artifact | null>(null);
+  const openMedia = useContext(MediaPreviewContext);
   if (!files.length) return null;
   return <><div className="my-2 flex flex-wrap gap-2">{files.map(file => <div key={file.id} className={`flex max-w-full items-center gap-2 rounded-lg border border-line bg-code p-2 text-xs ${gallery ? "w-full sm:w-auto" : ""}`}>
-    <button type="button" aria-label={`Preview ${file.name}`} onClick={() => setPreview(file)} className={`flex min-w-0 gap-2 rounded text-left hover:text-ink ${gallery ? "w-full flex-col items-start" : "items-center"}`}>
+    <button type="button" aria-label={`Preview ${file.name}`} onClick={() => {
+      const media = file.kind === "image" || file.kind === "video";
+      if (!media || !openMedia?.(`file:${file.id}`)) setPreview(file);
+    }} className={`flex min-w-0 gap-2 rounded text-left hover:text-ink ${gallery ? "w-full flex-col items-start" : "items-center"}`}>
       {file.kind === "image" ? <img src={file.content_url} alt={file.name} loading="lazy" className={gallery ? "max-h-64 max-w-full rounded object-contain" : "size-10 shrink-0 rounded object-cover"} /> : <FileText className="size-5 shrink-0 text-faint" />}
       <span className="min-w-0 max-w-52"><span className="block truncate font-medium">{file.name}</span><span className="mt-1 block text-[10px] text-faint">{file.kind === "image" ? "Image ready" : file.pages ? `${file.pages} pages prepared` : `${file.characters.toLocaleString()} characters prepared`}</span></span>
     </button>
