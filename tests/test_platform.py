@@ -29,6 +29,19 @@ def test_process_identity_and_runtime_reject_stale_pid(tmp_path):
     assert runtime(tmp_path) is None
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux uses kernel process identity")
+def test_linux_process_identity_is_independent_of_wall_clock(monkeypatch):
+    import psutil
+    from codex_sessions.platform import identity
+
+    pid = os.getpid()
+    before = identity(pid)
+    original = psutil.Process(pid).create_time()
+    monkeypatch.setattr(psutil.Process, "create_time", lambda self: original + 4)
+    assert before.startswith("linux:")
+    assert identity(pid) == before
+
+
 @pytest.mark.parametrize("url", ["ws://example.com:1234", "ws://user:secret@localhost:1234", "http://127.0.0.1:1234", "ws://localhost:1234/#token"])
 def test_rpc_rejects_remote_and_credential_urls(tmp_path, url):
     from codex_sessions.rpc import Rpc

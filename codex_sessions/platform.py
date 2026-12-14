@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 import psutil
@@ -64,18 +65,50 @@ def lock_held(path):
         return True
 
 
+@lru_cache(maxsize=1)
+def _linux_boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+
+
 def identity(pid):
+    if type(pid) is not int or pid <= 0:
+        raise ProcessLookupError(pid)
+    if sys.platform == "linux":
+        # The kernel's process start ticks stay fixed when WSL adjusts the wall clock.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] in ("Z", "X"):
+            raise ProcessLookupError(pid)
+        return f"linux:{_linux_boot_id()}:{fields[19]}"
     process = psutil.Process(pid)
     if process.status() == psutil.STATUS_ZOMBIE:
         raise ProcessLookupError(pid)
     return str(process.create_time())
 
 
+def legacy_linux_identity(value):
+    return sys.platform == "linux" and isinstance(value, str) and re.fullmatch(r"\d+(?:\.\d+)?", value) is not None
+
+
+def _owns_linux_flock(pid, path):
+    stat = path.stat()
+    inode = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
+    expected = ["FLOCK", "ADVISORY", "WRITE", str(pid), inode]
+    for descriptor in Path(f"/proc/{pid}/fdinfo").iterdir():
+        try:
+            if any(line.split()[2:7] == expected for line in descriptor.read_text().splitlines() if line.startswith("lock:")):
+                return True
+        except (FileNotFoundError, PermissionError):
+            continue
+    return False
+
+
 def verified_process(state, data_dir, module="codex_sessions"):
     """Return one psutil handle so its PID reuse guard also protects terminate()."""
     try:
         process = psutil.Process(state["pid"])
-        if identity(process.pid) != state["identity"]:
+        matches = identity(process.pid) == state["identity"]
+        legacy = legacy_linux_identity(state["identity"])
+        if not (matches or legacy):
             raise RuntimeError("The dashboard process changed. Run status before retrying.")
         current = psutil.Process()
         same_user = process.uids().real == current.uids().real if hasattr(os, "getuid") else process.username().casefold() == current.username().casefold()
@@ -94,6 +127,10 @@ def verified_process(state, data_dir, module="codex_sessions"):
             configured_dir = Path(process.cwd()) / configured_dir
         if not same_user or not (module_index is not None or entrypoint) or configured_dir.resolve() != Path(data_dir).resolve():
             raise RuntimeError(f"Server lock is held by an unrecognized process (PID {process.pid}). No process was stopped.")
+        if legacy:
+            lock = "route.lock" if module == "codex_sessions.address" else "server.lock"
+            if not _owns_linux_flock(process.pid, Path(data_dir) / lock) or not process.is_running():
+                raise RuntimeError("The dashboard process changed. Run status before retrying.")
         return process
     except (psutil.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise RuntimeError("The dashboard process cannot be verified. No process was stopped.") from exc

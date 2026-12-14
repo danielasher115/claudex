@@ -10,7 +10,7 @@ from pathlib import Path
 
 import psutil
 
-from .platform import detached_process_options, file_lock, identity, lock_held, verified_process, private_directory, spawned_server
+from .platform import detached_process_options, file_lock, identity, legacy_linux_identity, lock_held, verified_process, private_directory, spawned_server
 
 
 def runtime(data_dir, filename="server.json"):
@@ -18,7 +18,17 @@ def runtime(data_dir, filename="server.json"):
         state = json.loads((Path(data_dir) / filename).read_text(encoding="utf-8"))
         if state["identity"] == identity(state["pid"]):
             return state
-    except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+        if not legacy_linux_identity(state["identity"]):
+            return None
+        if filename == "server.json":
+            owning = runtime(data_dir, "server.owner.json")
+            if owning and (owning["pid"], owning["identity"]) == (state["pid"], state["identity"]):
+                return state
+        elif filename in ("server.owner.json", "route.json"):
+            module = "codex_sessions.address" if filename == "route.json" else "codex_sessions"
+            verified_process(state, data_dir, module)
+            return state
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError, psutil.Error):
         pass
     return None
 

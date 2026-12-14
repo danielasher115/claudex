@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import psutil
+import pytest
 
 from codex_sessions.lifecycle import runtime
 from codex_sessions.platform import spawned_server
@@ -61,11 +62,42 @@ def test_stop_refuses_to_signal_an_unrelated_lock_holder(tmp_path):
     process = subprocess.Popen([sys.executable, "-c", script, str(data / "server.lock")], stdout=subprocess.PIPE, text=True)
     try:
         assert process.stdout.readline().strip() == "ready"
+        from codex_sessions.lifecycle import save_runtime
+        save_runtime(data, {"pid": process.pid, "identity": str(psutil.Process(process.pid).create_time() + 4)}, "server.owner.json")
         stopped = cli(tmp_path, "stop")
         assert stopped.returncode != 0
         assert process.poll() is None
     finally:
         process.terminate(); process.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Legacy WSL owners are checked against the Linux file lock")
+def test_restart_recovers_verified_gateway_with_drifted_legacy_identity(tmp_path):
+    from codex_sessions.lifecycle import save_runtime
+
+    data_dir = tmp_path / "data"
+    port = free_port()
+    try:
+        started = cli(tmp_path, "start", "--port", port, "--home", tmp_path / "home")
+        assert started.returncode == 0, started.stderr
+        state = runtime(data_dir)
+        assert state
+        process = psutil.Process(state["pid"])
+        legacy = {**state, "identity": str(process.create_time() + 4)}
+        save_runtime(data_dir, legacy, "server.owner.json")
+        save_runtime(data_dir, legacy)
+
+        status = cli(tmp_path, "status")
+        assert status.returncode == 0 and f"PID {process.pid}" in status.stdout, status.stderr
+        assert runtime(data_dir) == legacy
+        restarted = cli(tmp_path, "restart")
+        assert restarted.returncode == 0, restarted.stderr
+        current = runtime(data_dir)
+        assert current and current["identity"].startswith("linux:") and current["pid"] != process.pid
+        assert not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+        assert httpx.get(f"http://127.0.0.1:{port}", timeout=3, trust_env=False).status_code == 200
+    finally:
+        cli(tmp_path, "stop")
 
 
 def test_failed_start_reports_port_conflict_without_stopping_its_owner(tmp_path):
