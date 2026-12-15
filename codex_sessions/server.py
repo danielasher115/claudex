@@ -161,6 +161,8 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                     if path.endswith("/steer"):
                         return JSONResponse(await service.steer_queued(session_id, request.path_params["message_id"], body.get("expected_turn_id")))
                     return JSONResponse(service.cancel(session_id, request.path_params["message_id"]))
+                if path.endswith("/model-settings"):
+                    return JSONResponse(await service.session_models.set(session_id, body))
                 if path.endswith("/stop"):
                     return JSONResponse(await service.protocol.dispatch("agents.stop", {"thread_id": session_id, "include_children": body.get("include_children", True)}))
                 return JSONResponse(await service.send(session_id, body))
@@ -244,6 +246,7 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
               Route("/api/sessions/{session_id}/sources", api),
               Route("/api/sessions/{session_id}/files/preview", api, methods=["POST"]),
               Route("/api/sessions/{session_id}/history", api), Route("/api/sessions/{session_id}/messages", api, methods=["POST"]),
+              Route("/api/sessions/{session_id}/model-settings", api, methods=["POST"]),
               Route("/api/sessions/{session_id}/stop", api, methods=["POST"]),
               Route("/api/sessions/{session_id}/messages/{message_id}/cancel", api, methods=["POST"]),
               Route("/api/sessions/{session_id}/messages/{message_id}/steer", api, methods=["POST"]),

@@ -7,6 +7,7 @@ in the dashboard. Codex workers use native Codex subagents for their own delegat
 
 | Operation | Purpose |
 | --- | --- |
+| `agents.set_model` | Save a model or reasoning effort for subsequent Claudex turns on an existing thread |
 | `models.list` | Read Codex family aliases, model IDs, reasoning efforts, image support, and approximate Claude task aliases |
 | `artifacts.put` / `artifacts.get` | Prepare or inspect an immutable attachment |
 | `agents.launch` | Start a root or delegated child agent asynchronously |
@@ -108,6 +109,12 @@ Aliases remain `opus` / `fable` for Astra, `sonnet` for the latest workhorse, an
 
 The gateway defaults to high reasoning effort when the model supports it. Explicit per-task and compatible inherited preferences
 are preserved. Supported efforts and modalities come from the live runtime.
+
+Use `agents.set_model` to keep the same thread while changing the model, effort, or both. The equivalent MCP tool is `agents_set_model`.
+The setting applies to subsequent turns started through Claudex, including the next queued follow-up. The active turn keeps running.
+Saving preferences alone does not make a model request. Applying them can require a fresh prompt cache write and may increase token usage.
+Agents should use this only at the user's request or when retaining the conversation is clearly preferable to starting fresh.
+See the [app-server turn protocol](https://developers.openai.com/codex/app-server) and [prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).
 
 ## Files and attachments
 

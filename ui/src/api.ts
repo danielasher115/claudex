@@ -6,6 +6,8 @@ export interface Session {
   status: string; flags: string[]; created_at: number; updated_at: number; archived: boolean;
   can_send: boolean; reason: string | null; active_turn_id?: string | null; messages?: Delivery[];
   can_steer_queued?: boolean;
+  effort?: string | null;
+  next_turn_settings?: { model: string; effort: string | null } | null;
   revision?: string; tokens?: number;
   parent_id?: string | null; root_id?: string | null; depth?: number; sandbox?: string;
   agent_origin?: "native" | "gateway"; agent_path?: string;

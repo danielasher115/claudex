@@ -45,6 +45,11 @@ def tools(native=False):
     ]
     result = [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in operations]
     if not native:
+        result.append({"name": "agents_set_model",
+                       "description": "Save a model or effort for subsequent Claudex turns on the same thread. The active turn continues. Switching may reprocess context and write a fresh prompt cache, increasing token usage. Use only when the user asks or retaining this thread is clearly more suitable than a fresh session.",
+                       "inputSchema": {"type": "object", "properties": {**thread, "model": PROPERTIES["model"],
+                           "effort": {"type": "string", "description": "A reasoning effort advertised for this model by models_list."}},
+                           "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_cancel", "description": "Cancel only the exact original turn_id or queued message_id. Does not stop newer work or clear other queued messages. Use agents_stop for a whole agent/group.",
                        "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"}, "message_id": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_transcript", "description": "Read a page of recorded agent history. Pass next_cursor as cursor to load older turns.",

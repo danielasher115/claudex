@@ -132,6 +132,38 @@ test("chat media opens a gallery across messages and resolves linked videos in t
   expect(within(document).queryByRole("button", { name: "Next media" })).toBeNull();
 });
 
+test("changing model and effort in a running chat saves them for the next turn", async () => {
+  session = { ...session, status: "active", model: "gpt-sol", effort: "high", active_turn_id: "turn-active" };
+  const original = request.getMockImplementation()!;
+  request.mockImplementation((url, init) => {
+    if (url === "/api/models") return Promise.resolve(response({ default_model: "gpt-sol", models: [
+      { id: "gpt-sol", name: "Sol", efforts: ["high"], default_effort: "high" },
+      { id: "gpt-astra", name: "Astra", efforts: ["medium", "high"], default_effort: "high" },
+    ] }));
+    if (url === "/api/sessions/a/model-settings" && init?.method === "POST") {
+      session = { ...session, next_turn_settings: JSON.parse(String(init.body)) };
+      return Promise.resolve(response({ ...session.next_turn_settings, applies_to: "next_turn" }));
+    }
+    return original(url, init);
+  });
+
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Change model and effort" }));
+  const modal = within(await screen.findByRole("dialog", { name: "Change model and effort" }));
+  expect(modal.getByText(/fresh prompt cache/)).toBeTruthy();
+  fireEvent.click(await modal.findByRole("combobox", { name: "Model" }));
+  fireEvent.click(modal.getByRole("option", { name: "Astra", hidden: true }));
+  fireEvent.click(modal.getByRole("combobox", { name: "Reasoning effort" }));
+  fireEvent.click(modal.getByRole("option", { name: "medium", hidden: true }));
+  fireEvent.click(modal.getByRole("button", { name: "Save for next turn" }));
+
+  expect(await screen.findByText("Next turn · gpt-astra · medium")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Change model and effort" }).textContent).toContain("gpt-sol");
+  const posts = request.mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(posts.map(([url]) => url)).toEqual(["/api/sessions/a/model-settings"]);
+  expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ model: "gpt-astra", effort: "medium" });
+});
+
 test("the composer pill reuses native run patches and opens the matching diff", async () => {
   items = [{ id: "turn-one", type: "turn", status: "completed", diff: "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1,2 @@\n-old\n+new\n+extra\n" }, { id: "turn-two", type: "turn", status: "completed" }];
   render(<SessionView {...props} />);

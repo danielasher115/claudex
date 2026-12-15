@@ -15,6 +15,14 @@ precedence over gateway delegation guidance inherited from this skill or earlier
 Claudex dynamic delegation tools, and only the recursive Claudex MCP is disabled in their thread configuration. Other MCP servers,
 settings and inherited rules, memories and skills remain available. Keep using the full Claudex MCP from the external parent.
 
+## Change model or effort on an existing session
+
+Use `agents_set_model` with the existing `thread_id` and a model family name, advertised reasoning effort, or both.
+The setting applies on the next turn started through Claudex. Saving it keeps the current turn running and does not create a new turn.
+Changing the model or effort may reprocess the conversation and write a fresh prompt cache, which can increase token usage.
+Use this only if the user asks or keeping the existing context is clearly more suitable than starting a fresh session.
+Check `next_turn_settings` in `agents_status` before sending the follow-up.
+
 ## Start work
 
 When setting `model` in `agents_launch`, use a short Codex family name such as `astra`, `sol`, `luna` or `terra`.

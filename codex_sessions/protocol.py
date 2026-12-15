@@ -88,6 +88,8 @@ class Protocol:
         if method == "agents.children":
             await self.service.session(session_id)
             return self.children(session_id)
+        if method == "agents.set_model":
+            return await self.service.session_models.set(session_id, params)
         if method == "agents.send":
             message = {**params, "text": params.get("text", params.get("prompt", "")), "request_id": params.get("request_id") or str(uuid.uuid4())}
             if message.get("mode") != "queue":
@@ -241,6 +243,7 @@ class Protocol:
         return {"thread_id": session_id, "status": session["status"], "active_turn_id": session.get("active_turn_id"), "name": agent["name"] if agent else session["title"], "parent_id": agent["parent_id"] if agent else None,
                 "cwd": session["cwd"], "model": session["model"], "flags": session.get("flags", []), "children": self.children(session_id), "messages": session.get("messages", []), "inherited_context": session.get("inherited_context"),
                 "can_send": session.get("can_send", False), "reason": session.get("reason"),
+                "effort": session.get("effort"), "next_turn_settings": session.get("next_turn_settings"),
                 "active_root_turn_id": session.get("active_root_turn_id"), "cancellation_requested": session.get("cancellation_requested", False),
                 "cancellation_error": session.get("cancellation_error")}
 

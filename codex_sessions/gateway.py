@@ -17,6 +17,7 @@ from .history import History
 from .rpc import Rpc, RpcError
 from .protocol import Protocol
 from .models import Models
+from .session_models import SessionModels
 from .context import report_request as context_report
 from .activity import Activity
 from .media import Media
@@ -68,6 +69,7 @@ class Gateway:
         self.thread_lifecycle = ThreadLifecycle(self)
         self.file_links = FileLinks(self)
         self.models = Models(self)
+        self.session_models = SessionModels(self)
         self.account_usage = AccountUsage(self)
         self.details = SessionDetails(self)
         self.changes = Changes(self)
@@ -196,12 +198,14 @@ class Gateway:
                 status = "failed"
             external = status in ("notLoaded", "unavailable") and row.get("source") == "mcp" and await asyncio.to_thread(self.history.external_busy, row)
             source = "claude" if session_id in managed or row.get("source") == "mcp" else "codex"
+            effort = thread.get("reasoningEffort") or row.get("reasoning_effort")
             sessions.append({
                 "id": session_id,
                 "title": (thread.get("name") or row.get("name") or row.get("title") or thread.get("preview") or "Untitled session").splitlines()[0][:180],
                 "preview": (thread.get("preview") or row.get("preview") or row.get("first_user_message") or "").replace("\n", " ")[:240],
                 "cwd": thread.get("cwd") or row.get("cwd") or "",
                 "model": thread.get("model") or row.get("model") or "",
+                **({"effort": effort} if effort else {}),
                 "source": source, "origin": row.get("source") or thread.get("source") or "unknown",
                 "status": "external" if external else "saved" if status == "notLoaded" else status,
                 "flags": thread.get("status", {}).get("activeFlags", []),
@@ -254,7 +258,13 @@ class Gateway:
         session["messages"] = [dict(r) for r in self.db.execute("SELECT * FROM messages WHERE session_id=? ORDER BY created_at", (session_id,))]
         agent = self.protocol.agent(session_id)
         if agent:
-            session["inherited_context"] = context_report(json.loads(agent["request_json"]))
+            request = json.loads(agent["request_json"])
+            session["inherited_context"] = context_report(request)
+            if not session["model"]:
+                session["model"] = request.get("model") or ""
+            if session["model"] == request.get("model") and not session.get("effort"):
+                session["effort"] = request.get("effort")
+        session["next_turn_settings"] = self.session_models.get(session_id)
         return session
 
     async def item_turns(self, session_id, cursor, *, include_metadata=True):
@@ -453,7 +463,7 @@ class Gateway:
         if cwd:
             await self.changes.begin(session_id, cwd)
         try:
-            result = await self.rpc.call("turn/start", params)
+            result = await self.rpc.call("turn/start", {**self.session_models.turn_parameters(session_id), **params})
         except (Exception, asyncio.CancelledError):
             self.changes.pending.pop(session_id, None)
             raise

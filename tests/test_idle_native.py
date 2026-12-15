@@ -146,6 +146,14 @@ args = {json.dumps([str(sentinel), str(sentinel_log)])}
                 await eventually(lambda: not process_alive(first["pid"]), timeout=5)
                 assert any(message.get("method") == "thread/closed" and
                            message.get("params", {}).get("threadId") == thread_id for message in notifications)
+                catalog = await instance.models.get()
+                first_model = server.requests[0]["body"]["model"]
+                replacement = next(model for model in catalog["models"] if model["id"] != first_model and "low" in model["efforts"])
+                configured = await instance.protocol.dispatch("agents.set_model", {
+                    "thread_id": thread_id, "model": replacement["id"], "effort": "low",
+                })
+                assert configured["applies_to"] == "next_turn"
+                assert len(server.requests) == 1
                 sent = await instance.protocol.dispatch("agents.send", {"thread_id": thread_id, "text": "Return another local response"})
                 queued = instance.db.execute("SELECT * FROM messages WHERE id=?", (sent["message_id"],)).fetchone()
                 assert queued["status"] == "queued"
@@ -170,6 +178,8 @@ args = {json.dumps([str(sentinel), str(sentinel_log)])}
                 assert second_result["status"] == "completed", second_result
                 assert second_result["report"] == "Local response 2", second_result
                 assert len(server.requests) == 2
+                assert server.requests[1]["body"]["model"] == replacement["id"]
+                assert server.requests[1]["body"]["reasoning"]["effort"] == "low"
             except BaseException:
                 print(log_path.read_text())
                 print(json.dumps(notifications[-12:], indent=2))
