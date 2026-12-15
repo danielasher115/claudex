@@ -72,6 +72,18 @@ function MediaDialog({ file, name, path, close, navigation, error, linkedKind }:
   const kind = (file?.kind ?? linkedKind) === "video" ? "video" : "image";
   const openLabel = `Open ${kind} in new tab`;
   const itemLabel = navigation?.hasVideo ? "media" : "image";
+  const galleryControls = useRef<HTMLDivElement>(null);
+  const index = navigation?.index;
+  useLayoutEffect(() => {
+    const controls = galleryControls.current;
+    const dialog = controls?.closest("dialog");
+    if (!dialog?.open) return;
+    const focused = dialog.ownerDocument.activeElement;
+    if (dialog.contains(focused) && focused?.getAttribute("aria-disabled") !== "true") return;
+    // Changing the file can remove the focused zoom control or file action.
+    controls?.querySelector<HTMLButtonElement>('button[aria-disabled="false"]')?.focus({ preventScroll: true });
+  }, [index, contentUrl]);
+
   const navigate = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (!navigation || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const target = event.target as HTMLElement;
@@ -80,10 +92,10 @@ function MediaDialog({ file, name, path, close, navigation, error, linkedKind }:
     if (go) { event.preventDefault(); go(); }
   };
   return <Dialog title={`Preview of ${name}`} subtitle={path} close={close} onKeyDown={navigation ? navigate : undefined} className="file-preview file-preview-media" actions={<>
-    {navigation && <div className="file-preview-navigation" role="group" aria-label={navigation.label}>
-      <button type="button" className="icon-button" aria-label={`Previous ${itemLabel}`} title={`Previous ${itemLabel} (Left arrow)`} aria-disabled={!navigation.previous} onClick={navigation.previous}><ChevronLeft className="size-4" /></button>
+    {navigation && <div ref={galleryControls} className="file-preview-navigation" role="group" aria-label={navigation.label}>
+      <button type="button" className="icon-button" aria-label={`Previous ${itemLabel}`} title={`Previous ${itemLabel} (Left arrow)`} aria-disabled={!navigation.previous} tabIndex={navigation.previous ? 0 : -1} onClick={navigation.previous}><ChevronLeft className="size-4" /></button>
       <output aria-label={navigation.hasVideo ? "Media position" : "Image position"}>{navigation.index + 1} / {navigation.total}</output>
-      <button type="button" className="icon-button" aria-label={`Next ${itemLabel}`} title={`Next ${itemLabel} (Right arrow)`} aria-disabled={!navigation.next} onClick={navigation.next}><ChevronRight className="size-4" /></button>
+      <button type="button" className="icon-button" aria-label={`Next ${itemLabel}`} title={`Next ${itemLabel} (Right arrow)`} aria-disabled={!navigation.next} tabIndex={navigation.next ? 0 : -1} onClick={navigation.next}><ChevronRight className="size-4" /></button>
     </div>}
     {contentUrl && <>
       <a href={contentUrl} target="_blank" rel="noopener" className="icon-button" aria-label={openLabel} title={openLabel}><ExternalLink className="size-3.5" /></a>

@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { FilePreview } from "./FilePreview";
+import { FilePreview, MediaGalleryPreview } from "./FilePreview";
 import { FileReferenceScope } from "./FileLinks";
+import { useState } from "react";
 import type { Artifact } from "../api";
 
 const path = "/tmp/claude-1000/project/scratchpad/a-very-long-folder-name/reports/api-contract.md";
@@ -113,6 +114,39 @@ test("the viewport magnifier remains available while panning the full-size image
   expect(surface.hasAttribute("data-actual-size")).toBe(true);
   expect(viewport.scrollTop).toBe(225);
   expect(viewport.scrollLeft).toBe(450);
+});
+
+test("gallery focus survives changing a zoomed image and returns to the opener on close", () => {
+  const images = [screenshot, { ...screenshot, id: "middle", name: "middle.png" }, { ...screenshot, id: "last", name: "last.png" }];
+  const sources = images.map(file => ({ id: file.id, name: file.name, origin: "attached" as const, sessionId: "session", itemId: file.id, file }));
+  function Gallery() {
+    const [open, setOpen] = useState(false);
+    return <><button onClick={() => setOpen(true)}>Open gallery</button>{open && <MediaGalleryPreview sources={sources}
+      initialIndex={0} label="Source images" close={() => setOpen(false)} />}</>;
+  }
+
+  render(<Gallery />);
+  const opener = screen.getByRole("button", { name: "Open gallery" });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = screen.getByRole("dialog", { name: "Preview of screenshot.png" });
+  expect(screen.getByRole("button", { name: "Previous image" }).tabIndex).toBe(-1);
+  const image = screen.getByRole("img", { name: screenshot.name });
+  Object.defineProperties(image, { naturalWidth: { value: 1800 }, naturalHeight: { value: 900 } });
+  mediaLimits(screen.getByRole("region", { name: "Image preview" }).parentElement!, 900, 450);
+  fireEvent.load(image);
+  const zoom = screen.getByRole("button", { name: "View image at actual size" });
+  fireEvent.click(zoom);
+  zoom.focus();
+  fireEvent.keyDown(zoom, { key: "ArrowRight" });
+  expect(screen.getByRole("dialog", { name: "Preview of middle.png" })).toBe(dialog);
+  const previous = screen.getByRole("button", { name: "Previous image" });
+  expect(document.activeElement).toBe(previous);
+  fireEvent.keyDown(previous, { key: "ArrowRight" });
+  expect(screen.getByRole("dialog", { name: "Preview of last.png" })).toBe(dialog);
+  expect(screen.getByRole("button", { name: "Next image" }).tabIndex).toBe(-1);
+  fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(opener);
 });
 
 test("actual size stays selected when a tall image fits the expanded width", () => {
