@@ -50,6 +50,7 @@ class Gateway:
                 stream.write(secrets.token_urlsafe(32))
         self.token = token_file.read_text(encoding="utf-8").strip()
         self.db = sqlite3.connect(data_dir / "dashboard.sqlite", check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.row_factory = sqlite3.Row
         self.db.execute("CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, text TEXT, mode TEXT, status TEXT, error TEXT, turn_id TEXT, created_at REAL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS managed (id TEXT PRIMARY KEY)")
@@ -420,27 +421,28 @@ class Gateway:
         ids = self.protocol.attachment_ids(body)
         input_items = [{"type": "text", "text": text}] + self.protocol.artifacts.inputs(ids)
         request_id = str(uuid.UUID(body.get("request_id", "")))
-        existing = self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone()
-        if existing:
-            if existing["session_id"] != session_id or existing["text"] != text or existing["mode"] != mode:
-                raise ValueError("This message ID has already been used.")
-            original = self.db.execute("SELECT artifacts FROM message_inputs WHERE message_id=?", (request_id,)).fetchone()
-            if (json.loads(original[0]) if original else []) != ids:
-                raise ValueError("This message ID has already been used with different attachments.")
-            return dict(existing)
-        session = await self.session(session_id, fresh=True)
-        if not session["can_send"]:
-            raise ValueError(session["reason"] or "Connect to the Codex daemon to send messages.")
-        turn_id = body.get("expected_turn_id")
-        if mode == "steer" and (not turn_id or turn_id != session["active_turn_id"]):
-            raise ValueError("The active turn changed or finished. Review the conversation before sending again.")
-        self.db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)", (request_id, session_id, text, mode, "queued", None, turn_id, time.time()))
-        self.db.execute("INSERT INTO message_inputs VALUES (?,?,?)", (request_id, json.dumps(input_items), json.dumps(ids)))
-        self.db.commit()
-        self.changed(session_id)
-        if mode == "steer":
-            await self.deliver(request_id, "turn/steer", {"threadId": session_id, "expectedTurnId": turn_id, "input": input_items})
-        return dict(self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone())
+        async with self.turn_locks[session_id]:
+            existing = self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone()
+            if existing:
+                if existing["session_id"] != session_id or existing["text"] != text or existing["mode"] != mode:
+                    raise ValueError("This message ID has already been used.")
+                original = self.db.execute("SELECT artifacts FROM message_inputs WHERE message_id=?", (request_id,)).fetchone()
+                if (json.loads(original[0]) if original else []) != ids:
+                    raise ValueError("This message ID has already been used with different attachments.")
+                return dict(existing)
+            session = await self.session(session_id, fresh=True)
+            if not session["can_send"]:
+                raise ValueError(session["reason"] or "Connect to the Codex daemon to send messages.")
+            turn_id = body.get("expected_turn_id")
+            if mode == "steer" and (not turn_id or turn_id != session["active_turn_id"]):
+                raise ValueError("The active turn changed or finished. Review the conversation before sending again.")
+            with self.db:
+                self.db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?,?)", (request_id, session_id, text, mode, "queued", None, turn_id, time.time()))
+                self.db.execute("INSERT INTO message_inputs VALUES (?,?,?)", (request_id, json.dumps(input_items), json.dumps(ids)))
+            self.changed(session_id)
+            if mode == "steer":
+                await self.deliver(request_id, "turn/steer", {"threadId": session_id, "expectedTurnId": turn_id, "input": input_items})
+            return dict(self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone())
 
     async def steer_queued(self, session_id, message_id, expected_turn_id):
         if is_grok(session_id):
@@ -462,10 +464,9 @@ class Gateway:
                 raise ValueError(session["reason"] or "Connect to the Codex daemon to send messages")
             if expected_turn_id != session.get("active_turn_id"):
                 raise ValueError("The active turn changed or finished. The message remains queued.")
-            saved = self.db.execute("SELECT input_json FROM message_inputs WHERE message_id=?", (message_id,)).fetchone()
-            inputs = json.loads(saved[0]) if saved else [{"type": "text", "text": row["text"]}]
-            changed = self.db.execute("UPDATE messages SET mode='steer',turn_id=? WHERE id=? AND session_id=? AND mode='queue' AND status='queued'", (expected_turn_id, message_id, session_id))
-            self.db.commit()
+            inputs = self.saved_inputs(row)
+            with self.db:
+                changed = self.db.execute("UPDATE messages SET mode='steer',turn_id=? WHERE id=? AND session_id=? AND mode='queue' AND status='queued'", (expected_turn_id, message_id, session_id))
             if not changed.rowcount:
                 raise ValueError("This message is no longer queued")
             self.changed(session_id)
@@ -486,25 +487,32 @@ class Gateway:
         return result
 
     async def deliver(self, message_id, method, params):
-        claimed = self.db.execute("UPDATE messages SET status='sending' WHERE id=? AND status='queued'", (message_id,))
-        self.db.commit()
+        with self.db:
+            claimed = self.db.execute("UPDATE messages SET status='sending' WHERE id=? AND status='queued'", (message_id,))
         if not claimed.rowcount:
             return
+        session_id = params["threadId"]
+        self.changed(session_id)
+        turn_id = params.get("expectedTurnId")
+        status, error = "uncertain", "Delivery could not be confirmed. Check the conversation before resending."
         try:
-            result = await self.start_turn(params["threadId"], params) if method == "turn/start" else await self.rpc.call(method, params)
-            turn_id = result.get("turnId") or result.get("turn", {}).get("id")
-            self.db.execute("UPDATE messages SET status='delivered',turn_id=? WHERE id=?", (turn_id, message_id))
+            result = await self.start_turn(session_id, params) if method == "turn/start" else await self.rpc.call(method, params)
+            turn_id = result.get("turnId") or result.get("turn", {}).get("id") or turn_id
+            status, error = ("delivered", None) if turn_id else ("uncertain", "Codex did not confirm a turn ID.")
+        except asyncio.CancelledError:
+            status, error = "uncertain", "Delivery was interrupted. Check the conversation before resending."
+            raise
         except (RpcError, OSError, TimeoutError) as exc:
-            # A missing acknowledgment cannot prove whether Codex accepted a message.
             status = "failed" if isinstance(exc, RpcError) and exc.code is not None else "uncertain"
-            self.db.execute("UPDATE messages SET status=?,error=? WHERE id=?", (status, str(exc), message_id))
-        self.db.commit()
-        self.cache_at = 0
-        self.changed(params["threadId"])
+            error = str(exc)
+        finally:
+            with self.db:
+                self.db.execute("UPDATE messages SET status=?,turn_id=?,error=? WHERE id=?", (status, turn_id, error, message_id))
+            self.changed(session_id)
 
     def cancel(self, session_id, message_id):
-        result = self.db.execute("UPDATE messages SET status='cancelled' WHERE id=? AND session_id=? AND status='queued' AND mode='queue'", (message_id, session_id))
-        self.db.commit()
+        with self.db:
+            result = self.db.execute("UPDATE messages SET status='cancelled' WHERE id=? AND session_id=? AND status='queued'", (message_id, session_id))
         if not result.rowcount:
             raise ValueError("This message has already been delivered or is being sent.")
         self.changed(session_id)
@@ -527,44 +535,86 @@ class Gateway:
                 await self.protocol.turns.interrupt_exact(session_id, turn_id, root)
             return {"threadId": session_id, "turnId": turn_id, "status": "stopped", "was_running": bool(turn_id)}
 
+    def fail_queued(self, message, error):
+        with self.db:
+            changed = self.db.execute("UPDATE messages SET status='failed',error=? WHERE id=? AND status='queued'", (error, message["id"]))
+        if changed.rowcount:
+            self.changed(message["session_id"])
+
+    async def recover_steer(self, message, session):
+        session_id, turn_id = message["session_id"], message["turn_id"]
+        if not turn_id:
+            self.fail_queued(message, "The steering message has no recorded target turn.")
+            return
+        later = self.db.execute("""
+            SELECT 1 FROM messages
+            WHERE session_id=? AND turn_id=? AND mode='steer'
+              AND rowid > (SELECT rowid FROM messages WHERE id=?)
+              AND status IN ('sending','delivered','uncertain')
+            LIMIT 1
+        """, (session_id, turn_id, message["id"])).fetchone()
+        if later:
+            self.fail_queued(message, "A newer steering message was already sent or attempted on this turn.")
+            return
+        if session["status"] in ("external", "failed") or session.get("archived"):
+            self.fail_queued(message, session.get("reason") or "This session is unavailable for steering.")
+            return
+        if not session["can_send"] or session["status"] == "active" and not session["active_turn_id"]:
+            return
+        if turn_id != session["active_turn_id"] or session.get("cancellation_requested"):
+            self.fail_queued(message, "The original turn changed or finished before steering was delivered.")
+            return
+        await self.deliver(message["id"], "turn/steer", {
+            "threadId": session_id, "expectedTurnId": turn_id, "input": self.saved_inputs(message),
+        })
+
+    def saved_inputs(self, message):
+        saved = self.db.execute("SELECT input_json FROM message_inputs WHERE message_id=?", (message["id"],)).fetchone()
+        return json.loads(saved[0]) if saved else [{"type": "text", "text": message["text"]}]
+
     async def start_queued(self, message):
-        async with self.turn_locks[message["session_id"]]:
-            current = self.db.execute("SELECT status FROM messages WHERE id=?", (message["id"],)).fetchone()
-            if not current or current[0] != "queued":
+        session_id = message["session_id"]
+        async with self.turn_locks[session_id]:
+            current = self.db.execute("SELECT * FROM messages WHERE id=? AND status='queued'", (message["id"],)).fetchone()
+            if not current:
                 return
-            session = await self.session(message["session_id"], fresh=True)
+            session = await self.session(session_id, fresh=True)
+            if current["mode"] == "steer":
+                await self.recover_steer(current, session)
+                return
             if not session["can_send"] or session["status"] == "active":
                 return
-            if not is_grok(message["session_id"]):
-                resume = await self.thread_lifecycle.resume_parameters(message["session_id"], session["cwd"])
+            if not is_grok(session_id):
+                resume = await self.thread_lifecycle.resume_parameters(session_id, session["cwd"])
                 try:
                     await self.rpc.call("thread/resume", resume)
                 except RpcError as exc:
-                    if str(exc) == f"thread {message['session_id']} is closing; retry thread/resume after the thread is closed":
+                    if str(exc) == f"thread {session_id} is closing; retry thread/resume after the thread is closed":
                         return
                     raise
-                self.thread_lifecycle.acquired(message["session_id"])
-            saved = self.db.execute("SELECT input_json FROM message_inputs WHERE message_id=?", (message["id"],)).fetchone()
-            self.db.execute("UPDATE agents SET stopped=0 WHERE session_id=?", (message["session_id"],)); self.db.commit()
-            await self.deliver(message["id"], "turn/start", {"threadId": message["session_id"], "input": json.loads(saved[0]) if saved else [{"type": "text", "text": message["text"]}]})
+                self.thread_lifecycle.acquired(session_id)
+            with self.db:
+                self.db.execute("UPDATE agents SET stopped=0 WHERE session_id=?", (session_id,))
+            await self.deliver(current["id"], "turn/start", {"threadId": session_id, "input": self.saved_inputs(current)})
 
     async def worker(self):
         while True:
-            pending = list(self.db.execute("SELECT * FROM messages WHERE status='queued' AND mode='queue' ORDER BY created_at"))
-            for message in pending:
-                try:
-                    await self.start_queued(message)
-                except KeyError:
-                    self.db.execute("UPDATE messages SET status='failed',error='Session no longer exists' WHERE id=?", (message["id"],))
-                    self.db.commit()
-                    self.changed(message["session_id"])
-                except RpcError as exc:
-                    if exc.code is not None:
-                        self.db.execute("UPDATE messages SET status='failed',error=? WHERE id=?", (str(exc), message["id"]))
-                        self.db.commit()
-                        self.changed(message["session_id"])
-                except (OSError, TimeoutError):
-                    pass
+            try:
+                pending = list(self.db.execute("SELECT id,session_id FROM messages WHERE status='queued' ORDER BY created_at"))
+                for message in pending:
+                    try:
+                        await self.start_queued(message)
+                    except KeyError:
+                        self.fail_queued(message, "Session no longer exists")
+                    except RpcError as exc:
+                        if exc.code is not None:
+                            self.fail_queued(message, str(exc))
+                    except (OSError, TimeoutError):
+                        pass
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
             await asyncio.sleep(1)
 
     async def launch(self, body):

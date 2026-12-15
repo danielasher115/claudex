@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import sqlite3
 
 import pytest
 from starlette.testclient import TestClient
@@ -132,4 +133,95 @@ def test_mcp_promotion_updates_the_existing_task_handle_without_resending():
         assert polled["_meta"]["codexSessions"]["deliveryMode"] == "steer"
         assert "Steering delivered" in polled["statusMessage"]
         assert sum(method == "agents.send" for method, _ in gateway.calls) == 1
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("outcome", ["recover", "finished", "newer", "cancelled"])
+def test_worker_settles_steering_interrupted_before_native_delivery(tmp_path, outcome):
+    async def check():
+        instance = service(tmp_path)
+        instance.rpc.sessions["a"] = "active"
+        request = message("Original steer", mode="steer", expected_turn_id="turn-active")
+        deliver = instance.deliver
+
+        async def disconnect(*args):
+            raise asyncio.CancelledError
+
+        instance.deliver = disconnect
+        with pytest.raises(asyncio.CancelledError):
+            await instance.send("a", request)
+        instance.deliver = deliver
+        queued = await instance.send("a", request)
+        assert (queued["status"], queued["mode"]) == ("queued", "steer")
+
+        if outcome == "finished":
+            instance.rpc.sessions["a"] = "idle"
+        elif outcome == "newer":
+            newer = await instance.send("a", message("Newer steer", mode="steer", expected_turn_id="turn-active"))
+            assert newer["status"] == "delivered"
+            instance.rpc.starts.clear()
+        elif outcome == "cancelled":
+            assert instance.cancel("a", queued["id"]) == {"status": "cancelled"}
+
+        await run_worker(instance)
+        settled = await instance.send("a", request)
+        if outcome == "recover":
+            assert settled["status"] == "delivered"
+            assert instance.rpc.starts == [("turn/steer", {
+                "threadId": "a", "expectedTurnId": "turn-active", "input": [{"type": "text", "text": "Original steer"}],
+            })]
+        else:
+            assert not instance.rpc.starts
+            assert settled["status"] == ("cancelled" if outcome == "cancelled" else "failed")
+            if outcome == "finished":
+                assert "original turn changed or finished" in settled["error"]
+            elif outcome == "newer":
+                assert "newer steering message" in settled["error"]
+
+    asyncio.run(check())
+
+
+def test_claimed_steer_interrupted_during_rpc_is_never_retried(tmp_path):
+    async def check():
+        instance = service(tmp_path)
+        instance.rpc.sessions["a"] = "active"
+        call = instance.rpc.call
+        attempted = []
+
+        async def interrupt(method, params=None):
+            if method == "turn/steer":
+                attempted.append(params)
+                raise asyncio.CancelledError
+            return await call(method, params)
+
+        instance.rpc.call = interrupt
+        request = message(mode="steer", expected_turn_id="turn-active")
+        with pytest.raises(asyncio.CancelledError):
+            await instance.send("a", request)
+        await run_worker(instance)
+        receipt = await instance.send("a", request)
+        assert receipt["status"] == "uncertain"
+        assert len(attempted) == 1
+
+    asyncio.run(check())
+
+
+def test_steer_can_commit_while_a_dashboard_reader_holds_a_snapshot(tmp_path):
+    async def check():
+        instance = service(tmp_path)
+        instance.rpc.sessions["a"] = "active"
+        reader = sqlite3.connect(tmp_path / "data" / "dashboard.sqlite")
+        try:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+
+            receipt = await instance.send("a", message(mode="steer", expected_turn_id="turn-active"))
+
+            assert receipt["status"] == "delivered"
+            assert reader.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+            reader.rollback()
+            assert reader.execute("SELECT status FROM messages").fetchone()[0] == "delivered"
+        finally:
+            reader.close()
+
     asyncio.run(check())
