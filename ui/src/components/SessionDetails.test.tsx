@@ -136,3 +136,14 @@ test.each([true, null, undefined])("does not label enabled or unrecorded inherit
   await screen.findAllByText("Reasoning effort");
   expect(screen.queryByText("Caller inheritance was disabled for this launch.")).toBeNull();
 });
+
+
+test.each([
+  ["claude_session", "Claude handoff received."],
+  ["workspace", "This launch used workspace context"],
+])("shows the recorded handoff source (%s)", async (handoff, message) => {
+  const response = { ...details, recorded: { ...details.recorded, inheritance: { enabled: true, handoff } } };
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(response))));
+  render(<SessionDetails session={session} close={vi.fn()} />);
+  expect(await screen.findByText(message, { exact: false })).toBeTruthy();
+});

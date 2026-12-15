@@ -370,8 +370,10 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
             continue
         for path in [*(child / "SKILL.md" for child in children), root / "SKILL.md"]:
             selected_scopes = [*scopes, project_root]
-            if root in user_skill_roots and path.parent != root and path.parent.is_symlink():
-                selected_scopes.append(path.parent.resolve())
+            if root in user_skill_roots:
+                selected_scopes.extend(user_skill_roots)
+                if path.parent != root and path.parent.is_symlink():
+                    selected_scopes.append(path.parent.resolve())
             if not allowed(path, selected_scopes) or not path.is_file():
                 continue
             resolved = path.resolve()
@@ -487,7 +489,13 @@ def report_request(request):
     reason = None if enabled else ("Automatic Claude caller handoff is disabled (inherit_context=false). Caller rules, memories, "
                                    "skills and conversation are not captured automatically; explicitly supplied context and native "
                                    "runtime instructions can still apply.")
-    result.update(enabled=enabled, disabled_reason=reason)
+    if not enabled:
+        handoff = "disabled"
+    elif result["caller_session_id"] and result["conversation_messages"]:
+        handoff = "claude_session"
+    else:
+        handoff = "workspace"
+    result.update(enabled=enabled, handoff=handoff, disabled_reason=reason)
     if reason:
         result["warnings"] = list(dict.fromkeys([*result["warnings"], reason]))
     return result

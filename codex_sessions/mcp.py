@@ -24,7 +24,7 @@ INSTRUCTIONS = (
     "Use agents_set_model only when the user asks or keeping this thread is clearly more suitable than starting fresh. "
     "It applies on a subsequent Claudex turn. Switching can write a fresh prompt cache and increase token usage. "
     "Keep inherit_context=true for normal Codex and Grok delegation so caller rules, memories, skills and "
-    "a digest-checked public transcript reference are inherited. Inspect inherited_context enabled/counts/caller identity/warnings. "
+    "a digest-checked public transcript reference are inherited. A task brief, plan or second opinion still uses inheritance. Inspect inherited_context or the task receipt for handoff status and counts. "
     "inherit_context=false deliberately creates an isolated handoff; never use it silently to bypass an export error. "
     "Save thread/turn/message handles or the MCP taskId. Continue parent work and wait on those exact handles with agents_wait "
     "(up to 60 seconds), or tasks/get for an MCP task. Repeated agents_list/status enumeration wastes context. "

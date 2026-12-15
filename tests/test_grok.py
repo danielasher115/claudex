@@ -6,7 +6,7 @@ import pytest
 
 from codex_sessions.grok import Grok
 from codex_sessions.gateway import Gateway
-from codex_sessions.mcp import Bridge
+from codex_sessions.mcp import TASKS, VERSION, Bridge
 
 
 FIXTURE = '''
@@ -80,12 +80,18 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
         gateway.rpc.connect = fail_codex
         bridge = Bridge(gateway.protocol.dispatch)
 
-        async def call(name, arguments):
-            response = await bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                            "params": {"name": name, "arguments": arguments}})
+        async def request(method, params):
+            meta = {"io.modelcontextprotocol/protocolVersion": VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS: {}}}}
+            response = await bridge.handle({"jsonrpc": "2.0", "id": 1, "method": method,
+                                            "params": {**params, "_meta": meta}})
             result = response["result"]
             assert not result.get("isError"), result
-            return result["structuredContent"]
+            return result
+
+        async def call(name, arguments):
+            result = await request("tools/call", {"name": name, "arguments": arguments})
+            return result if result.get("resultType") == "task" else result["structuredContent"]
 
         try:
             catalog = await call("models_list", {"provider": "grok"})
@@ -98,8 +104,15 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
                             "memories": [{"source": "MEMORY.md", "text": "Remember the tests use a fixture"}],
                             "skills": [{"name": "workspace-review", "path": str(workspace / "SKILL.md")}]},
             })
-            session_id, turn_id = launch["thread_id"], launch["turn_id"]
-            assert launch["provider"] == "grok"
+            assert launch["resultType"] == "task"
+            task_id = launch["taskId"]
+            launch_meta = launch["_meta"]["codexSessions"]
+            session_id, turn_id = launch_meta["threadId"], launch_meta["turnId"]
+            assert launch_meta["provider"] == "grok"
+            assert launch_meta["inheritedContext"] == {
+                "enabled": True, "handoff": "workspace", "instruction_files": 1, "memory_files": 1, "skills": 1,
+                "conversation_messages": 0,
+            }
             async with asyncio.timeout(10):
                 while True:
                     current = await gateway.page(session_id, compact=True)
@@ -107,8 +120,12 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
                         break
                     await asyncio.sleep(.05)
             assert (await gateway.session(session_id))["active_turn_id"] == turn_id
-            queued = await call("agents_send", {"thread_id": session_id, "text": "Check the earlier file"})
-            assert (queued["mode"], queued["status"]) == ("queue", "queued")
+            active = await request("tasks/get", {"taskId": task_id})
+            assert active["status"] == "working"
+            followup = await call("agents_send", {"thread_id": session_id, "text": "Check the earlier file"})
+            delivery = followup["_meta"]["codexSessions"]
+            assert (delivery["deliveryMode"], delivery["deliveryStatus"]) == ("queue", "queued")
+            queued = next(message for message in (await gateway.session(session_id))["messages"] if message["id"] == delivery["messageId"])
             await gateway.start_queued(queued)
             assert (await gateway.session(session_id))["active_turn_id"] == turn_id
             with pytest.raises(ValueError, match="Grok follow-ups"):
@@ -116,6 +133,9 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             (workspace / "release").touch()
             first = await call("agents_wait", {"thread_id": session_id, "turn_id": turn_id, "timeout_seconds": 10})
             assert (first["status"], first["report"]) == ("completed", "native marker")
+            result = await request("tasks/get", {"taskId": task_id})
+            assert result["result"]["structuredContent"]["report"] == "native marker"
+            assert result["_meta"]["codexSessions"]["inheritedContext"] == launch_meta["inheritedContext"]
             history = await gateway.page(session_id, compact=True)
             assert len([item for item in history["items"] if item.get("text") == "Reading the fixture"]) == 1
             tool = next(item for item in history["items"] if item.get("tool") == "read_file")

@@ -160,6 +160,8 @@ export function SessionDetails({ session, close }: { session: Session; close: ()
       {loading && !data && <Loading label="Loading session context" />}
       {error && <p role="alert" className="mb-4 text-xs text-removed-ink">{error}</p>}
       {recorded && <AgentSummary session={session} recorded={recorded} current={current} navigate={setTab} />}
+      {recorded?.inheritance?.handoff === "claude_session" && <p className="mb-4 text-xs text-muted">Claude handoff received. Open Context for the saved instructions, memories, skills and transcript reference.</p>}
+      {recorded?.inheritance?.handoff === "workspace" && <p className="mb-4 text-xs text-muted">This launch used workspace context and any supplied handoff. A Claude session transcript was not supplied.</p>}
       {recorded?.inheritance?.enabled === false && <div role="note" className="mb-5 rounded-lg border border-line bg-surface p-3 text-xs leading-relaxed text-muted"><p className="font-medium">Caller inheritance was disabled for this launch.</p><p className="mt-1">Saved caller rules, memory and skills were not inherited automatically. Native Codex instructions and explicitly supplied context may still be recorded.</p></div>}
       {data?.warnings.length ? <details className="mb-5 text-xs text-faint"><summary>{data.warnings.length} context availability note{data.warnings.length === 1 ? "" : "s"}</summary><ul className="mt-2 list-disc space-y-2 pl-4">{data.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details> : null}
       {tab === "Overview" && <>

@@ -100,7 +100,7 @@ choice deliberately, and report the resulting limitation.
 Inspect the launch receipt's `inherited_context.enabled`, `provider`, `instruction_files`, `memory_files`, `skills`, caller export
 metadata and `warnings`. `enabled:false` and `disabled_reason` make an isolated launch visible; zero source counts alone do not prove
 whether inheritance was enabled. Do not claim that omitted rules, memories, skills or conversation reached the worker.
-If MCP returns only a task handle, call `agents_status` using the thread ID in its `_meta.codexSessions.threadId` to inspect this report.
+MCP task receipts include inheritance status and counts under `_meta.codexSessions.inheritedContext`. Use `agents_status` with the thread ID and `detail:"full"` for the full report. A task brief or a request for fresh eyes still uses normal inheritance. Set `inherit_context:false` for deliberately isolated work.
 
 Claude reloads hook and settings changes live; keep the current conversation. Re-read this skill through `protocol_guide` after an update.
 Use `/mcp` to reconnect only the Claudex MCP when server code or tool registrations need refreshing. Accepted agents keep running;

@@ -25,10 +25,19 @@ def test_isolated_request_reports_explicit_context_without_mutating_the_bundle()
     result = report_request({'inherit_context': False, 'context': context})
 
     assert result['enabled'] is False
+    assert result['handoff'] == 'disabled'
     assert result['instruction_files'] == 1 and result['provider'] == 'caller'
     assert result['disabled_reason'] in result['warnings']
     assert 'explicitly supplied context' in result['disabled_reason']
     assert context['warnings'] == ['Existing notice']
+
+
+def test_context_report_distinguishes_saved_workspace_rules_from_claude_session_export():
+    context = {'provider': 'claude', 'instructions': [{'source': 'CLAUDE.md', 'text': 'A project rule'}]}
+    assert report_request({'context': context})['handoff'] == 'workspace'
+    context.update(caller={'session_id': 'claude-session'}, conversation={'message_count': 3, 'snapshot': {'path': 'snapshot.json'}})
+    result = report_request({'context': context})
+    assert (result['handoff'], result['instruction_files'], result['conversation_messages']) == ('claude_session', 1, 3)
 
 
 def test_merge_preserves_distinct_scopes_for_the_same_imported_instruction():
@@ -398,6 +407,25 @@ def test_personal_skill_symlink_keeps_shared_skill_available(tmp_path, symlink):
     assert bundle['skills'] == [{'name': 'shared-skill', 'description': 'Use the shared workflow',
                                  'path': str(shared / 'SKILL.md')}]
     assert 'shared-skill' in render(bundle)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows context capture rejects reparse points')
+def test_personal_skill_file_link_can_select_another_personal_skill_root(tmp_path, symlink):
+    home = tmp_path / 'home'
+    project = tmp_path / 'repo'
+    project.mkdir()
+    alias = home / '.claude/skills/shared/SKILL.md'
+    target = home / '.agents/skills/shared/SKILL.md'
+    alias.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True)
+    target.write_text('name: shared-workflow\ndescription: Use the shared workflow')
+    symlink(alias, target)
+
+    bundle = capture(project, home=home)
+
+    assert bundle['skills'] == [{'name': 'shared-workflow', 'description': 'Use the shared workflow',
+                                 'path': str(target)}]
+    assert not any(str(alias) in warning for warning in bundle['warnings'])
 
 
 def test_personal_skill_symlink_cannot_read_sensitive_target(tmp_path, symlink, monkeypatch):

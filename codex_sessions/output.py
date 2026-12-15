@@ -13,7 +13,7 @@ HANDLES = frozenset({
     "launch_turn_id", "task_handles", "cancellation_requested", "cancellation_error",
 })
 CONTEXT_FIELDS = frozenset({
-    "enabled", "disabled_reason", "provider", "instruction_files", "memory_files", "skills", "has_session_summary",
+    "enabled", "handoff", "disabled_reason", "provider", "instruction_files", "memory_files", "skills", "has_session_summary",
     "conditional_rules", "imported_files", "caller_session_id", "conversation_messages", "conversation_sha256",
     "conversation_snapshot", "export_id", "warnings",
 })

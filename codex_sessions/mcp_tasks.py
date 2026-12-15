@@ -30,10 +30,11 @@ class Tasks:
     @staticmethod
     def decode(task_id):
         try:
-            version, kind, thread_id, source_id, created = task_id.split(":")
+            version, kind, rest = task_id.split(":", 2)
+            thread_id, source_id, created = rest.rsplit(":", 2)
             if version != "c1" or kind not in ("r", "m") or len(task_id) > 128:
                 raise ValueError()
-            uuid.UUID(thread_id)
+            uuid.UUID(thread_id.removeprefix("grok:"))
             uuid.UUID(source_id)
             created = int(created) / 1000
             timestamp(created)
@@ -41,10 +42,15 @@ class Tasks:
         except (AttributeError, ValueError, TypeError, OverflowError) as exc:
             raise ValueError("Invalid Codex task ID") from exc
 
-    def format(self, task_id, status, message, *, turn_id=None, root_turn_id=None, data=None, receipt=None):
+    def format(self, task_id, status, message, *, turn_id=None, root_turn_id=None, data=None, receipt=None, inheritance=None):
         _, thread_id, _, created = self.decode(task_id)
         url = f"{self.dashboard_url}/sessions/{quote(thread_id, safe='')}"
-        meta = {"threadId": thread_id, "turnId": turn_id, "dashboardUrl": url}
+        meta = {"threadId": thread_id, "turnId": turn_id, "dashboardUrl": url,
+                "provider": "grok" if thread_id.startswith("grok:") else "codex"}
+        if inheritance:
+            meta["inheritedContext"] = {key: inheritance[key] for key in (
+                "enabled", "handoff", "instruction_files", "memory_files", "skills", "conversation_messages",
+            ) if key in inheritance}
         root_turn_id = root_turn_id or (data or {}).get("root_turn_id")
         if root_turn_id:
             meta["rootTurnId"] = root_turn_id
@@ -87,12 +93,15 @@ class Tasks:
             kind == "m" and receipt.get("status") not in ("queued", "sending", "delivered")
         ):
             return await self.get(task_id)
-        return self.format(task_id, "working", "Codex is working", turn_id=receipt.get("turn_id"),
-                           receipt=receipt if kind == "m" else None)
+        runtime = "Grok" if thread_id.startswith("grok:") else "Codex"
+        return self.format(task_id, "working", f"{runtime} is working", turn_id=receipt.get("turn_id"),
+                           receipt=receipt if kind == "m" else None, inheritance=receipt.get("inherited_context"))
 
     async def get(self, task_id):
         kind, thread_id, source_id, _ = self.decode(task_id)
         state = await self.operation("agents.status", {"thread_id": thread_id})
+        runtime = "Grok" if thread_id.startswith("grok:") else "Codex"
+        inheritance = state.get("inherited_context")
         turn_id = source_id
         receipt = None
         if kind == "m":
@@ -111,21 +120,24 @@ class Tasks:
                 raise ValueError("Delivered message has no confirmed turn; inspect the session before retrying")
         if state["status"] == "active" and state.get("active_turn_id") and turn_id in (state["active_turn_id"], state.get("active_root_turn_id")):
             flags = state.get("flags") or []
-            message = "Codex is waiting for its original approval client" if "waitingOnApproval" in flags else "Codex is working"
+            message = f"{runtime} is waiting for its original approval client" if "waitingOnApproval" in flags else f"{runtime} is working"
             if state.get("cancellation_requested"):
-                message = "Cancellation requested; waiting for Codex to stop"
+                message = f"Cancellation requested; waiting for {runtime} to stop"
                 if state.get("cancellation_error"):
                     message += ": " + state["cancellation_error"]
-            return self.format(task_id, "working", message, turn_id=state["active_turn_id"], root_turn_id=state.get("active_root_turn_id"), receipt=receipt)
+            return self.format(task_id, "working", message, turn_id=state["active_turn_id"], root_turn_id=state.get("active_root_turn_id"),
+                               receipt=receipt, inheritance=inheritance)
         result = await self.operation("agents.result", {"thread_id": thread_id, "turn_id": turn_id})
         source_status = result["status"]
         turn_id = result.get("turn_id") or turn_id
         if source_status in ("running", "starting"):
-            return self.format(task_id, "working", "Waiting for Codex turn state", turn_id=turn_id, root_turn_id=result.get("root_turn_id"), receipt=receipt)
+            return self.format(task_id, "working", f"Waiting for {runtime} turn state", turn_id=turn_id, root_turn_id=result.get("root_turn_id"),
+                               receipt=receipt, inheritance=inheritance)
         status = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}.get(source_status)
         if not status:
             raise ValueError(f"Unknown Codex turn status: {source_status}")
-        return self.format(task_id, status, f"Codex turn {source_status}", turn_id=turn_id, data=result, receipt=receipt)
+        return self.format(task_id, status, f"{runtime} turn {source_status}", turn_id=turn_id, data=result,
+                           receipt=receipt, inheritance=inheritance)
 
     async def cancel(self, task_id):
         _, thread_id, source_id, _ = self.decode(task_id)
