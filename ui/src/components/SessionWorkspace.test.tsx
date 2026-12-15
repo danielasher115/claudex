@@ -269,6 +269,26 @@ test("Sources include files from unopened subagents and retain child preview sco
   expect(fetcher.mock.calls.some(([url]) => String(url) === "/api/sessions/child/view")).toBe(false);
 });
 
+test("a running subagent's generated media appears in the parent's already-open Sources", async () => {
+  const view = render(<SessionWorkspace {...props} sessions={[{ ...root, revision: "root:family:aaaaaaaaaaaaaaaa" }, { ...child, status: "active", revision: "child-before" }]} />);
+  const resources = screen.getByRole("complementary", { name: "Session resources" });
+  await within(resources).findByRole("button", { name: "Open subagents (1)" });
+  fireEvent.click(within(resources).getByRole("button", { name: "Sources" }));
+  const panel = within(screen.getByRole("tabpanel", { name: "Sources" }));
+  await waitFor(() => {
+    expect(fetcher.mock.calls.some(([url]) => url === "/api/sessions/child/sources?view=inventory")).toBe(true);
+    expect(panel.queryByText("Finding earlier sources")).toBeNull();
+  });
+
+  childItems = [{ id: "new-child-image", type: "imageGeneration",
+    images: [{ ...screenshot, id: "fresh-child", name: "fresh-child.png" }] }];
+  view.rerender(<SessionWorkspace {...props} sessions={[{ ...root, revision: "root:family:bbbbbbbbbbbbbbbb" }, { ...child, status: "active", revision: "child-after" }]} />);
+  fireEvent.click(await panel.findByRole("button", { name: "Preview fresh-child.png" }, { timeout: 3000 }));
+  expect(await screen.findByRole("dialog", { name: "Preview of fresh-child.png" })).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([url]) => url === "/api/sessions/root/sources?view=inventory")).toHaveLength(1);
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/sessions/child/view")).toBe(false);
+});
+
 test("parent Changes includes unopened child patches while Sources keeps the same child scope", async () => {
   childItems = [
     { id: "child-run", type: "turn", turn_id: "child-turn", diff: "--- a/parser.ts\n+++ b/parser.ts\n@@ -1 +1 @@\n-old\n+child fix\n" },
