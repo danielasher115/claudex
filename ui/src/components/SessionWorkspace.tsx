@@ -99,7 +99,7 @@ export function SessionWorkspace({ sessions, ...props }: SessionViewProps & { se
   const active = tabs.find(tab => tab.key === selected);
   const inventory = useSourceInventory(active?.kind === "sources" ? active.sessionId : undefined, root?.children ?? [], sessions);
   const family = useFamilyResources({ rootId: props.id, children: root?.children ?? [], sessions, known: resources,
-    enabled: Boolean(!active && rail || active?.kind === "changes" || active?.kind === "sources" && inventory.error) });
+    enabled: Boolean(!active && rail || active?.kind === "changes" || active?.kind === "sources" && !inventory.loading) });
   const agentIds = [...new Set(tabs.map(tab => tab.sessionId).filter(id => id !== props.id))];
   const accept = useCallback((value: SessionResources) => setResources(current => current[value.id] === value ? current : { ...current, [value.id]: value }), []);
   const open = (kind: Tab["kind"], sessionId = props.id, runId?: string) => {
