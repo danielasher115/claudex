@@ -1,11 +1,11 @@
 ---
 name: claudex
-description: Use when delegating work to Codex through Claudex, listing or recovering disconnected agents, attaching to an existing thread, steering or queueing follow-ups, collecting results, or cancelling tasks. Supports Claude Code callers, attachments and inherited caller context.
+description: Use when delegating work to Codex or Grok through Claudex, listing or recovering disconnected agents, attaching to an existing thread, steering or queueing follow-ups, collecting results, or cancelling tasks. Supports Claude Code callers, attachments and inherited caller context.
 ---
 
 # Claudex
 
-Launch and control local Codex workers through the connected Claudex MCP. The gateway owns durable threads and message
+Launch and control local Codex and Grok workers through the connected Claudex MCP. The gateway owns durable threads and message
 receipts, so the parent may continue working while delegated tasks run. Use the dashboard URL returned by the gateway. The default
 local address is http://claudex.localhost:8765.
 
@@ -23,6 +23,24 @@ Changing the model or effort may reprocess the conversation and write a fresh pr
 Use this only if the user asks or keeping the existing context is clearly more suitable than starting a fresh session.
 Check `next_turn_settings` in `agents_status` before sending the follow-up.
 
+## Choose a runtime
+
+Codex is the default. When the user asks for Grok, pass `provider:"grok"` in `agents_launch`. Grok uses the native Grok CLI and
+its saved login in the environment running Claudex. Use `models_list({"provider":"grok"})` to check whether the CLI is installed.
+Omit `model` or use `"grok"` for the CLI default. Pass an exact Grok CLI model ID or supported reasoning effort when requested.
+
+```json
+{"provider":"grok","prompt":"Review the new settings flow and identify any missing validation.","sandbox":"read-only"}
+```
+
+Keep `inherit_context:true` for Grok. The gateway supplies caller instructions, scoped rules, memories, skill paths, a focused handoff, and
+the filtered transcript reference. Grok uses its native tools for Claude tool equivalents and discovers compatible local skills, hooks, and
+MCP configuration. Its permission policy controls tool access. Read-only launches use local file and search tools. Check the session details for the skills and MCP connections Grok actually advertised.
+Use Grok's native Agent tool for its own subagents. Image attachments are supplied as local paths for Grok's file reader.
+
+Grok follow-ups use `agents_send` with no mode or with `mode:"queue"`. The native CLI resumes the same conversation after the current work finishes.
+Use `agents_cancel` or `agents_stop` to interrupt. Select Grok's model and effort at launch. Codex supports changing those settings on a saved session.
+
 ## Start work
 
 When setting `model` in `agents_launch`, use a short Codex family name such as `astra`, `sol`, `luna` or `terra`.
@@ -35,7 +53,7 @@ Select the highest supported native effort from `models_list` for these comparis
 The aliases remain unambiguous: `opus` and `fable` select Astra, `sonnet` selects the latest workhorse, and `haiku` selects Luna.
 Preserve an explicit user model or effort choice. Choose the smallest sandbox that permits the requested work.
 
-Use `agents_launch` for asynchronous work. The launch fields are `prompt`, `cwd`, `name`, `sandbox`, `model`, `effort`,
+Use `agents_launch` for asynchronous work. The launch fields are `provider`, `prompt`, `cwd`, `name`, `sandbox`, `model`, `effort`,
 `files` or `attachments`, `session_summary`, `inherit_context`, `limits`, and an optional UUID `request_id`.
 The task is `prompt`, and prepared artifact IDs go in `attachments`.
 
@@ -123,7 +141,7 @@ credentials and model internals are not impersonated. Report missing capabilitie
 
 ### Steer during current work; queue a later iteration
 
-**Steer is the go-to for an active agent.** It submits your message right away without stopping the agent or interrupting its current
+**Steer is the go-to for an active Codex agent.** It submits your message right away without stopping the agent or interrupting its current
 tool call. Codex reads the guidance at a native input boundary while the same work continues. Use steering for corrections, answers,
 extra context, and requirements that should affect the current run. Prefer omitting `mode`, which steers active work and starts a new
 iteration if the agent is already idle. Explicit `mode:"steer"` requires an active run.

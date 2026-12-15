@@ -31,6 +31,8 @@ class SessionModels:
 
         async with self.service.turn_locks[session_id]:
             session = await self.service.session(session_id, fresh=True)
+            if session.get("provider") == "grok":
+                raise ValueError("Choose the Grok model and effort when launching the session.")
             if not session["can_send"]:
                 raise ValueError(session.get("reason") or "This session is unavailable for model changes")
             previous = self.get(session_id) or session

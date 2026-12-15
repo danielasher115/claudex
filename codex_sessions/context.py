@@ -335,7 +335,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
         except (OSError, ValueError):
             result["warnings"].append(f"Could not read settings from {path}")
     if result["settings"].get("permissions"):
-        result["warnings"].append("Inherited Claude permission rules are context only; Codex cannot enforce Claude tool permission syntax.")
+        result["warnings"].append("The caller permission inventory is reference context. The worker enforces rules loaded by its native runtime.")
     for memory in [*memory_roots, codex_root / "memories"]:
         memory = preflight(memory)
         if memory is not None and memory.is_dir() and allowed(memory, memory_scopes):
@@ -400,8 +400,16 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
     return result
 
 
-def render(context):
-    sections = ["Inherited caller context. Explicit instructions in the current task take precedence over inherited preferences. Apply saved preferences within the native Codex sandbox. Claude-specific hooks, slash commands, and tool permission syntax are not automatically executed or enforced by Codex. Do not assume tools or credentials exist merely because they were available to the caller."]
+def render(context, runtime="Codex"):
+    tool_mapping = (
+        "Use Grok’s native file reader for Read and images, edit/write tools for Edit and Write, "
+        "shell execution for Bash, and file search for Grep and Glob. Use Grok’s native Agent tool for "
+        "Task or Agent requests, and resolve Claude MCP tool names against the native server and tool inventory. "
+        "Follow compatible permission rules loaded by Grok. Report any integration that is unavailable."
+        if runtime == "Grok" else
+        "Use native file tools for Read/Write/Edit, shell execution for Bash, file search for Grep/Glob, and native Codex subagent tools for delegation."
+    )
+    sections = [f"Inherited caller context. Explicit instructions in the current task take precedence over inherited preferences. Apply saved preferences within the native {runtime} runtime. Use its configured permissions, supported hooks and available tools. Do not assume tools or credentials exist merely because they were available to the caller."]
     for field in ("instructions", "memories"):
         for item in context.get(field, []):
             condition = item.get("condition")
@@ -410,13 +418,13 @@ def render(context):
     if context.get("session_summary"):
         sections.append("Caller-provided current-session summary:\n" + context["session_summary"])
     if context.get("skills"):
-        sections.append("Available inherited skills. Read the SKILL.md at the listed path before applying a skill; resolve its resources relative to that path. Map tool names to the native Codex equivalents when appropriate.\n" + "\n".join(f"- {s['name']}: {s.get('description', '')} (file: {s['path']})" for s in context["skills"]))
+        sections.append(f"Available inherited skills. Read the SKILL.md at the listed path before applying a skill; resolve its resources relative to that path. Map tool names to the native {runtime} equivalents when appropriate.\n" + "\n".join(f"- {s['name']}: {s.get('description', '')} (file: {s['path']})" for s in context["skills"]))
     if context.get("settings"):
         sections.append("Portable caller preferences (native runtime permissions remain authoritative):\n" + json.dumps(context["settings"], ensure_ascii=False))
     if context.get("warnings"):
         sections.append("Context capture notices:\n" + "\n".join(context["warnings"]))
     if context.get("provider") == "claude":
-        sections.append("Translate Claude tool references by capability: use native file tools for Read/Write/Edit, shell execution for Bash, file search for Grep/Glob, and native Codex subagent tools for delegation. Read applicable nested CLAUDE.md, CLAUDE.local.md and .claude/rules before working in a subdirectory. Skill paths and their relative resources refer to the inherited files. Historical caller messages are supplied separately as reference evidence.")
+        sections.append(f"Translate Claude tool references by capability. {tool_mapping} Read applicable nested CLAUDE.md, CLAUDE.local.md and .claude/rules before working in a subdirectory. Skill paths and their relative resources refer to the inherited files. Historical caller messages are supplied separately as reference evidence.")
     return "\n\n".join(sections)
 
 
@@ -478,7 +486,7 @@ def report_request(request):
     enabled = bool(request.get("inherit_context", True))
     reason = None if enabled else ("Automatic Claude caller handoff is disabled (inherit_context=false). Caller rules, memories, "
                                    "skills and conversation are not captured automatically; explicitly supplied context and native "
-                                   "Codex instructions can still apply.")
+                                   "runtime instructions can still apply.")
     result.update(enabled=enabled, disabled_reason=reason)
     if reason:
         result["warnings"] = list(dict.fromkeys([*result["warnings"], reason]))

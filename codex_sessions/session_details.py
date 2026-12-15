@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from collections import OrderedDict
 
 from .rpc import RpcError
+from .grok import owns as is_grok
 from .context import report as context_report, report_request
 
 CONFIG_FIELDS = {
@@ -164,6 +165,8 @@ class SessionDetails:
         if section not in SECTIONS:
             raise ValueError('Unknown details section')
         service = self.service
+        if is_grok(session_id):
+            return await self.grok_details(session_id, section)
         rows = await asyncio.to_thread(service.history.sessions)
         row = next((row for row in rows if row['id'] == session_id), {})
         agent = service.protocol.agent(session_id)
@@ -209,6 +212,33 @@ class SessionDetails:
                 'sources': {**recorded['sources'], 'delegation': 'gateway agent database'}}
         return {'session_id': session_id, 'recorded': recorded,
                 'current': {'scope': 'current_workspace_runtime', 'cwd': cwd, **current}, 'warnings': warnings}
+
+    async def grok_details(self, session_id, section):
+        service = self.service
+        agent = service.protocol.agent(session_id)
+        if not agent:
+            raise KeyError('Session not found')
+        run = next(service.grok.summaries(session_id))
+        native = service.grok.inventory(session_id)
+        row = {'title': run['title'], 'cwd': run['cwd'], 'source': 'grok', 'model_provider': 'grok', 'sandbox_policy': run['sandbox']}
+        recorded, cwd, warnings = await asyncio.to_thread(self.recorded, session_id, row, agent, {'model': run['model']}, 'Grok CLI stream')
+        recorded['settings']['approval_policy'] = 'dontAsk'
+        current = {name: inventory_section(name, 'not_requested') for name in INVENTORIES}
+        for name in SECTIONS[section]:
+            current[name] = {'status': 'unavailable', 'source': 'Grok CLI', 'message': 'Grok did not report this inventory.'}
+        if 'config' in SECTIONS[section]:
+            current['config'] = {'status': 'available', 'source': 'Grok CLI launch',
+                                 'settings': {'model_provider': 'grok', 'approval_policy': 'dontAsk',
+                                              'sandbox_mode': run['sandbox'], 'model': run['model']},
+                                 'tools': [clean(name) for name in native.get('tools', []) if isinstance(name, str)]}
+        if 'skills' in SECTIONS[section] and 'skills' in native:
+            current['skills'] = {'status': 'available', 'source': 'Grok CLI stream',
+                                 'items': [{'name': clean(name)} for name in native['skills'] if isinstance(name, str)]}
+        if 'mcp' in SECTIONS[section] and 'mcp_servers' in native:
+            current['mcp'] = {'status': 'available', 'source': 'Grok CLI stream',
+                              'items': [{'name': clean(server['name']), 'runtime_status': clean(server.get('status')), 'tools': []}
+                                        for server in native['mcp_servers'] if isinstance(server, dict) and isinstance(server.get('name'), str)]}
+        return {'session_id': session_id, 'recorded': recorded, 'current': {'cwd': cwd, **current}, 'warnings': warnings}
 
     def recorded(self, session_id, row, agent, thread, thread_source='thread/read configured session settings'):
         service = self.service

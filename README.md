@@ -42,6 +42,17 @@ pipx install git+https://github.com/danielasher115/claudex.git
 
 There is no PyPI release to install. The repository includes the built dashboard, so Node.js is only needed for UI development.
 
+### Optional Grok runtime
+
+Install [Grok CLI](https://docs.grok.com/build/overview) and run `grok login` in the same environment as the Claudex gateway.
+Choose **Grok CLI** in the launch form or pass `provider: "grok"` to `agents_launch`. The runtime uses its own configured model,
+permissions, and integrations. Set `CLAUDEX_GROK_BIN` to point the gateway at an alternate Grok executable.
+
+Claudex streams text, reasoning summaries and tool activity from Grok, and queues follow-ups against the same native session ID.
+Inherited Claude rules, memory and skill references travel with the handoff. Grok discovers compatible tools and MCP servers through
+its local configuration. Constrained Grok workspaces use the CLI's filesystem sandbox on Linux, WSL2 and macOS.
+
+
 ### Windows PowerShell
 
 Start Codex in one terminal and leave it running:

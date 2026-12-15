@@ -29,6 +29,7 @@ from .changes import Changes
 from .background_shells import BackgroundShells
 from .account_usage import AccountUsage
 from . import agent_hierarchy
+from .grok import Grok, owns as is_grok
 
 SOURCES = ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]
 
@@ -67,6 +68,8 @@ class Gateway:
         self.item_paging = True
         self.protocol = Protocol(self, data_dir)
         self.thread_lifecycle = ThreadLifecycle(self)
+        self.grok = Grok(self, data_dir)
+        self.rpc.session_provider = self.grok
         self.file_links = FileLinks(self)
         self.models = Models(self)
         self.session_models = SessionModels(self)
@@ -186,6 +189,8 @@ class Gateway:
         )}
         sessions = []
         for session_id in rows.keys() | live.keys() | agent_rows.keys():
+            if is_grok(session_id):
+                continue
             row, thread = rows.get(session_id, {}), live.get(session_id, {})
             status = thread.get("status", {}).get("type", "notLoaded") if online else "unavailable"
             if session_id in agent_rows and not row and not thread:
@@ -219,6 +224,7 @@ class Gateway:
                 "reason": "This session belongs to a separate Codex process. Use the Claude bridge for live messaging." if external else self.rpc.error if not online else self.thread_lifecycle.failure(session_id) if status == "failed" else "Thread metadata is temporarily unavailable." if status == "unavailable" else None,
                 "activity": self.activity.snapshot(session_id, status, thread.get("status", {}).get("activeFlags", [])),
             })
+        sessions.extend(self.grok.summaries())
         sessions.sort(key=lambda s: (s["status"] == "active", s["updated_at"]), reverse=True)
         metadata = {identity: {**live.get(identity, {}), **rows.get(identity, {})} for identity in rows.keys() | live.keys()}
         agent_hierarchy.enrich(sessions, metadata, agent_rows)
@@ -230,9 +236,11 @@ class Gateway:
         return agent_hierarchy.descendants(self.cached["sessions"] if self.cached else [], session_id)
 
     async def session(self, session_id, fresh=False):
-        result = await self.sessions(fresh)
-        session = next((s.copy() for s in result["sessions"] if s["id"] == session_id), None)
-        if session is None and self.protocol.agent(session_id):
+        session = next(self.grok.summaries(session_id), None) if is_grok(session_id) else None
+        if not is_grok(session_id):
+            result = await self.sessions(fresh)
+            session = next((s.copy() for s in result["sessions"] if s["id"] == session_id), None)
+        if session is None and not is_grok(session_id) and self.protocol.agent(session_id):
             result = await self.sessions(fresh=True)
             session = next((s.copy() for s in result["sessions"] if s["id"] == session_id), None)
         if session is None:
@@ -298,8 +306,11 @@ class Gateway:
                                     inventory=inventory)
 
     async def _page(self, session_id, cursor=None, *, compact=False, inventory=False):
-        snapshot = await self.sessions()
-        session = next((s for s in snapshot["sessions"] if s["id"] == session_id), None)
+        if is_grok(session_id):
+            session = next(self.grok.summaries(session_id), None)
+        else:
+            snapshot = await self.sessions()
+            session = next((s for s in snapshot["sessions"] if s["id"] == session_id), None)
         if session is None:
             raise KeyError("Session not found")
         key = (session_id, cursor, session["revision"], bool(self.rpc.ws), compact)
@@ -367,7 +378,7 @@ class Gateway:
                                 normalized["attachments"] = [self.protocol.artifacts.get(a) for a in ids]
                         normalized = await self.media.enrich(normalized, session.get("cwd"), f"{session_id}:{turn['id']}:{item.get('id')}")
                         items.append(normalized)
-                page = {"items": items, "next_cursor": result.get("nextCursor"), "source": "codex", "warning": None}
+                page = {"items": items, "next_cursor": result.get("nextCursor"), "source": "grok" if is_grok(session_id) else "codex", "warning": None}
                 if not inventory:
                     self.pages[key] = (time.monotonic(), page)
                     while len(self.pages) > 64:
@@ -404,6 +415,8 @@ class Gateway:
         mode = body.get("mode", "queue")
         if mode not in ("queue", "steer"):
             raise ValueError("Choose Queue or Steer.")
+        if mode == "steer" and is_grok(session_id):
+            raise ValueError("Grok follow-ups use mode=queue and resume after the current work finishes.")
         ids = self.protocol.attachment_ids(body)
         input_items = [{"type": "text", "text": text}] + self.protocol.artifacts.inputs(ids)
         request_id = str(uuid.UUID(body.get("request_id", "")))
@@ -430,6 +443,8 @@ class Gateway:
         return dict(self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone())
 
     async def steer_queued(self, session_id, message_id, expected_turn_id):
+        if is_grok(session_id):
+            raise ValueError("Native Grok follow-ups resume after the current work finishes.")
         if not isinstance(message_id, str) or not message_id:
             raise ValueError("message_id is required")
         if not isinstance(expected_turn_id, str) or not expected_turn_id:
@@ -520,14 +535,15 @@ class Gateway:
             session = await self.session(message["session_id"], fresh=True)
             if not session["can_send"] or session["status"] == "active":
                 return
-            resume = await self.thread_lifecycle.resume_parameters(message["session_id"], session["cwd"])
-            try:
-                await self.rpc.call("thread/resume", resume)
-            except RpcError as exc:
-                if str(exc) == f"thread {message['session_id']} is closing; retry thread/resume after the thread is closed":
-                    return
-                raise
-            self.thread_lifecycle.acquired(message["session_id"])
+            if not is_grok(message["session_id"]):
+                resume = await self.thread_lifecycle.resume_parameters(message["session_id"], session["cwd"])
+                try:
+                    await self.rpc.call("thread/resume", resume)
+                except RpcError as exc:
+                    if str(exc) == f"thread {message['session_id']} is closing; retry thread/resume after the thread is closed":
+                        return
+                    raise
+                self.thread_lifecycle.acquired(message["session_id"])
             saved = self.db.execute("SELECT input_json FROM message_inputs WHERE message_id=?", (message["id"],)).fetchone()
             self.db.execute("UPDATE agents SET stopped=0 WHERE session_id=?", (message["session_id"],)); self.db.commit()
             await self.deliver(message["id"], "turn/start", {"threadId": message["session_id"], "input": json.loads(saved[0]) if saved else [{"type": "text", "text": message["text"]}]})
@@ -585,6 +601,7 @@ class Gateway:
                 job.cancel()
             if self.media_jobs:
                 await asyncio.gather(*list(self.media_jobs), return_exceptions=True)
+            await self.grok.close()
             await self.account_usage.close()
             await self.changes.close()
             await self.protocol.turns.close()

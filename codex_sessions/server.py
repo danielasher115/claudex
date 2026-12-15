@@ -126,7 +126,7 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
             if path == "/api/account/usage":
                 return JSONResponse(await service.account_usage.get(refresh=request.query_params.get("refresh") == "1"))
             if path == "/api/models":
-                return JSONResponse(await service.models.get(refresh=request.query_params.get("refresh") == "1"))
+                return JSONResponse(await service.protocol.dispatch("models.list", {"refresh": request.query_params.get("refresh") == "1"}))
             if request.method == "POST":
                 if int(request.headers.get("content-length", "0")) > 36 * 1024 * 1024:
                     return JSONResponse({"error": "Message too large"}, 413)

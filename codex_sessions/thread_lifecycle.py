@@ -4,6 +4,7 @@ import logging
 import time
 
 from .rpc import RpcError
+from .grok import owns as is_grok
 from .context import render
 from .worker_policy import DELEGATION_INSTRUCTIONS, isolated_config
 
@@ -142,7 +143,7 @@ class ThreadLifecycle:
             self.released.intersection_update(loaded)
             agents = {r['session_id']: dict(r) for r in service.db.execute('SELECT session_id, turn_id, created_at FROM agents')}
             for sid, agent in agents.items():
-                if sid in self.released or sid not in loaded and agent['turn_id']:
+                if is_grok(sid) or sid in self.released or sid not in loaded and agent['turn_id']:
                     continue
                 try:
                     await self.release(sid, agent, sid in loaded)

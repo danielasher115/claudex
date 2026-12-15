@@ -43,6 +43,7 @@ class Rpc:
         self.on_notification = None
         self.on_request = None
         self.requests = set()
+        self.session_provider = None
 
     async def connect(self):
         async with self.lock:
@@ -130,6 +131,8 @@ class Rpc:
             self.pending.pop(request_id, None)
 
     async def call(self, method, params=None):
+        if self.session_provider and self.session_provider.owns((params or {}).get("threadId")):
+            return await self.session_provider.call(method, params)
         await self.connect()
         return await self._request(method, params or {})
 

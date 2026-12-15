@@ -22,6 +22,11 @@ def resolve_send(params, state):
     if existing and mode == 'steer' and existing.get('mode') == 'steer' and existing.get('turn_id'):
         result.setdefault('expected_turn_id', existing['turn_id'])
         return result
+    if state.get('can_steer') is False:
+        if mode == 'steer' or result.get('expected_turn_id'):
+            raise ValueError('Grok follow-ups use mode="queue" and resume after current work finishes.')
+        result['mode'] = 'queue'
+        return result
     active_turn = state.get('active_turn_id') if state.get('status') == 'active' else None
     if state.get('status') == 'active' and not active_turn and not result.get('expected_turn_id'):
         raise ValueError('The active turn could not be resolved. Inspect the agent before steering, or choose mode="queue" explicitly.')

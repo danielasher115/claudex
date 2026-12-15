@@ -5,6 +5,8 @@ export interface Session {
   id: string; title: string; preview: string; cwd: string; model: string; source: string; origin: string;
   status: string; flags: string[]; created_at: number; updated_at: number; archived: boolean;
   can_send: boolean; reason: string | null; active_turn_id?: string | null; messages?: Delivery[];
+  provider?: "codex" | "grok";
+  can_steer?: boolean;
   can_steer_queued?: boolean;
   effort?: string | null;
   next_turn_settings?: { model: string; effort: string | null } | null;
