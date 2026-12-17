@@ -196,6 +196,15 @@ class Grok:
         row = self.db.execute("SELECT native_id FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
         return await asyncio.to_thread(recorded_usage, row[0]) if row else None
 
+    def recent_prompts(self, session_id):
+        rows = self.db.execute("""
+            SELECT item.payload FROM grok_turns turn
+            JOIN grok_items item ON item.turn_id=turn.id AND item.id='user'
+            WHERE turn.session_id=?
+            ORDER BY turn.started_at DESC LIMIT 4
+        """, (session_id,))
+        return [json.loads(row[0]) for row in rows]
+
     async def effort_for(self, session_id, model):
         row = self.db.execute("SELECT native_id FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
         return await asyncio.to_thread(recorded_effort, row[0], model) if row else None

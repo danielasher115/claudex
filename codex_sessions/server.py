@@ -187,6 +187,8 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                     usage = await service.grok.usage_for(session_id)
                     if usage is None and session["status"] == "active":
                         usage = pending_grok_usage(history["items"])
+                        if usage["estimated_tokens"] is None:
+                            usage = pending_grok_usage(service.grok.recent_prompts(session_id))
                 else:
                     usage = await asyncio.to_thread(context_usage.get, session_id, rollout_path)
                 return JSONResponse({"session": session, "history": history, "children": service.display_children(session_id),

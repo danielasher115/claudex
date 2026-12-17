@@ -7,6 +7,7 @@ import uuid
 import pytest
 from PIL import Image
 
+from codex_sessions.context_usage import pending_grok_usage
 from codex_sessions.grok import Grok
 from codex_sessions.gateway import Gateway
 from codex_sessions.mcp import TASKS, VERSION, Bridge
@@ -141,6 +142,9 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
                         break
                     await asyncio.sleep(.05)
             assert (await gateway.session(session_id))["active_turn_id"] == turn_id
+            prompts = gateway.grok.recent_prompts(session_id)
+            assert len(prompts) == 1 and prompts[0]["type"] == "userMessage"
+            assert pending_grok_usage(prompts)["estimated_tokens"] > 0
             staged = await call("agents_set_model", {"thread_id": session_id, "model": "grok-alternate", "effort": "xhigh"})
             assert staged["applies_to"] == "next_turn"
             assert (await gateway.session(session_id))["model"] == "grok-native-fixture"
