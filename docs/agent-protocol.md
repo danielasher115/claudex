@@ -158,6 +158,10 @@ selected filter. Keep the filter when loading another page; restart discovery if
 
 ## Compact observations and Code Mode
 
+Grok implementation tasks use `sandbox: "workspace-write"` and the exact worktree as `cwd`. Claudex passes a
+working-directory-scoped file edit and write grant to the native CLI for each turn. Grok still applies its deny and approval
+rules and hooks. Shell commands and MCP calls retain the runtime's existing permissions.
+
 Use `account_usage` to read Codex and Grok quota snapshots together or with `provider` set to one runtime. The response includes the
 current usage windows, reset times, and the Codex earned reset count. Spending a reset is a separate dashboard action.
 

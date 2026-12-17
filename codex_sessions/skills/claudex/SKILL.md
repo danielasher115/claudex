@@ -59,6 +59,12 @@ Use Grok's native Agent tool for its own subagents. Image attachments are suppli
 Grok follow-ups use `agents_send` with no mode or with `mode:"queue"`. The native CLI resumes the same conversation after the current work finishes.
 Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging a model or effort change for the next Claudex turn.
 
+## Let Grok edit a worktree
+
+For implementation work, set `sandbox: "workspace-write"` and set `cwd` to the intended worktree. Claudex grants Grok's native
+file tools permission to edit and write inside that directory on launch and resume. Grok still applies its deny rules, approval
+rules, and hooks. Shell commands and MCP calls use the runtime's existing policies.
+
 ## Select a partial handoff
 
 Normal delegation inherits the caller context. If the user asks for a partial handoff, set `inherit` in `agents_launch`.

@@ -24,6 +24,9 @@ from pathlib import Path
 args = sys.argv[1:]
 cwd = Path(args[args.index("--cwd") + 1])
 assert args[args.index("--permission-mode") + 1] == "dontAsk"
+sandbox = args[args.index("--sandbox") + 1]
+allows = {args[index + 1] for index, arg in enumerate(args) if arg == "--allow"}
+assert allows == ({"Edit(./**)", "Write(./**)"} if sandbox == "workspace" else set())
 assert "MCPTool(claudex__*)" in args
 prompt = Path(args[args.index("--prompt-file") + 1]).read_text(encoding="utf-8")
 resume = "--resume" in args
@@ -72,7 +75,11 @@ else:
 '''
 
 
-def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sandbox", [
+    "danger-full-access",
+    pytest.param("workspace-write", marks=pytest.mark.skipif(sys.platform == "win32", reason="Grok workspace sandbox needs WSL or Unix")),
+])
+def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, monkeypatch, sandbox):
     program = tmp_path / "headless.py"
     program.write_text(FIXTURE, encoding="utf-8")
     workspace = tmp_path / "workspace"
@@ -120,7 +127,7 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             assert catalog["providers"][0]["available"]
             launch = await call("agents_launch", {
                 "provider": "grok", "prompt": "Read the fixture", "cwd": str(workspace),
-                "sandbox": "danger-full-access", "session_summary": "Keep the changes small",
+                "sandbox": sandbox, "session_summary": "Keep the changes small",
                 "context": {"provider": "claude",
                             "instructions": [{"source": "CLAUDE.md", "text": "Project rule: protect the domain boundary"}],
                             "memories": [{"source": "MEMORY.md", "text": "Remember the tests use a fixture"}],

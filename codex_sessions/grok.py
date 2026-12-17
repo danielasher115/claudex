@@ -328,6 +328,8 @@ class Grok:
         args = ["--cwd", agent["cwd"], "--resume" if row["initialized"] else "--session-id", row["native_id"],
                 "--output-format", "streaming-messages-json", "--include-partial-messages",
                 "--permission-mode", "dontAsk", "--sandbox", sandbox]
+        if sandbox == "workspace":
+            args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
         selection = request.get("inherit") or {}
         env = {**os.environ, "GROK_DISABLE_AUTOUPDATER": "1"}
         if selection.get("instructions", True) is not True:
