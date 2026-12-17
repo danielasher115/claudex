@@ -71,6 +71,7 @@ class GrokEvents:
         self.initialized = False
         self.session_mismatch = False
         self.children = {}
+        self.acp_text = None
         self.media = {}
         self.status = "inProgress"
         self.status_dirty = False
@@ -227,6 +228,60 @@ class GrokEvents:
     def pending(self):
         return bool(self.dirty or self.status_dirty or self.usage_dirty or any(child.pending() for child in self.children.values()))
 
+    def complete_tool(self, block):
+        self.tool_result(block)
+        call_id = block.get("tool_use_id")
+        tool = self.items.get(call_id) or {}
+        if (tool.get("tool") or "").casefold() in DELEGATION_TOOLS:
+            child = self.child(call_id, self)
+            if len(child.items) == 1 and (output := tool_text(block.get("content", ""))):
+                child.put({"id": "result", "type": "agentMessage", "text": output, "phase": "final_answer"})
+            child.finish("failed" if block.get("is_error") else "completed")
+
+    def acp_update(self, update):
+        kind = update.get("sessionUpdate")
+        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+            text = (update.get("content") or {}).get("text")
+            if not isinstance(text, str) or not text:
+                return
+            item_type = "agentMessage" if kind == "agent_message_chunk" else "reasoning"
+            current = self.items.get(self.acp_text)
+            if not current or current["type"] != item_type:
+                self.acp_text = f"acp-text-{self.message}"
+                self.message += 1
+                current = {"id": self.acp_text, "type": item_type, "text": ""} if item_type == "agentMessage" else {
+                    "id": self.acp_text, "type": item_type, "summary": [], "content": [""],
+                }
+            if item_type == "agentMessage":
+                self.put({**current, "text": current["text"] + text, "phase": "commentary"})
+            else:
+                self.put({**current, "content": [current["content"][0] + text]})
+        elif kind in ("tool_call", "tool_call_update") and update.get("toolCallId"):
+            self.acp_text = None
+            identity = update["toolCallId"]
+            item = self.items.get(identity) or {}
+            metadata = (update.get("_meta") or {}).get("x.ai/tool") or {}
+            native_name = metadata.get("name") if isinstance(metadata, dict) else None
+            name = item.get("tool") or native_name or update.get("title") or "tool"
+            arguments = update.get("rawInput")
+            if kind == "tool_call" or not item:
+                self.block({"type": "tool_use", "id": identity, "name": name,
+                            "input": arguments if isinstance(arguments, dict) else {}}, 0)
+            status = update.get("status")
+            if status in ("completed", "failed"):
+                content = [block["content"] for block in update.get("content") or []
+                           if block.get("type") == "content" and isinstance(block.get("content"), dict)]
+                output = update.get("rawOutput")
+                if output is not None:
+                    content = [block for block in content if block.get("type") != "text"]
+                    content.insert(0, {"type": "text", "text": tool_text(output)})
+                self.complete_tool({"tool_use_id": identity, "is_error": status == "failed", "content": content})
+        elif kind == "usage_update":
+            used, size = update.get("used"), update.get("size")
+            if type(used) is int and used >= 0:
+                self.usage = snapshot({"total_tokens": used}, size)
+                self.usage_dirty = True
+
     def feed(self, event, session_id):
         kind = event.get("type")
         if (call_id := event.get("parent_tool_use_id")) and kind in ("assistant", "stream_event", "user"):
@@ -237,7 +292,13 @@ class GrokEvents:
         if observed and observed != session_id:
             self.session_mismatch = True
             return
-        if kind == "system" and event.get("subtype") == "init":
+        if kind == "acp_update":
+            self.acp_update(event["update"])
+        elif kind == "acp_interjection":
+            self.acp_text = None
+            identity = event.get("id") or f"interjection-{len(self.items)}"
+            self.put({"id": identity, "type": "userMessage", "content": [{"type": "text", "text": event["text"]}]})
+        elif kind == "system" and event.get("subtype") == "init":
             self.initialized = observed == session_id
             self.inventory.update({key: event[key] for key in ("model", "skills", "tools", "mcp_servers", "context_window", "reasoning_effort") if key in event})
         elif kind == "system" and event.get("subtype") == "compact_boundary":
@@ -257,14 +318,7 @@ class GrokEvents:
         elif kind == "user":
             for block in event["message"].get("content", []):
                 if block.get("type") == "tool_result":
-                    self.tool_result(block)
-                    call_id = block.get("tool_use_id")
-                    tool = self.items.get(call_id) or {}
-                    if (tool.get("tool") or "").casefold() in DELEGATION_TOOLS:
-                        child = self.child(call_id, self)
-                        if len(child.items) == 1 and (output := tool_text(block.get("content", ""))):
-                            child.put({"id": "result", "type": "agentMessage", "text": output, "phase": "final_answer"})
-                        child.finish("failed" if block.get("is_error") else "completed")
+                    self.complete_tool(block)
         elif kind == "result":
             self.result = event
             self.observe_result_usage(event)

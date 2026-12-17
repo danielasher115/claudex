@@ -168,7 +168,8 @@ Grok edits with recorded patch data appear in Changes as they arrive, including 
 comparison continues to capture changes made through shell tools. Inherited context includes static rules from enabled Claude
 plugins in the caller's workspace. Executable hooks follow the provider's own plugin and trust settings.
 
-The headless Grok adapter queues follow-ups after the current turn. The Grok Build TUI and SDK can steer the live turns they own.
+Grok turns with a live ACP connection steer by default. Use `mode:"queue"` to wait or `agents_steer` to deliver an existing queued
+message to its exact active turn. Headless fallback and read-only Grok turns keep the queue behavior.
 
 Use `account_usage` to read Codex and Grok quota snapshots together or with `provider` set to one runtime. The response includes the
 current usage windows, reset times, and the Codex earned reset count. Spending a reset is a separate dashboard action.

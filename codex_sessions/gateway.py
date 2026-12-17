@@ -428,8 +428,6 @@ class Gateway:
         mode = body.get("mode", "queue")
         if mode not in ("queue", "steer"):
             raise ValueError("Choose Queue or Steer.")
-        if mode == "steer" and is_grok(session_id):
-            raise ValueError("Grok follow-ups use mode=queue and resume after the current work finishes.")
         ids = self.protocol.attachment_ids(body)
         input_items = [{"type": "text", "text": text}] + self.protocol.artifacts.inputs(ids)
         request_id = str(uuid.UUID(body.get("request_id", "")))
@@ -446,6 +444,8 @@ class Gateway:
             if not session["can_send"]:
                 raise ValueError(session["reason"] or "Connect to the Codex daemon to send messages.")
             turn_id = body.get("expected_turn_id")
+            if mode == "steer" and session.get("can_steer") is False:
+                raise ValueError("Grok follow-ups can steer only when the current turn has a live control channel.")
             if mode == "steer" and (not turn_id or turn_id != session["active_turn_id"]):
                 raise ValueError("The active turn changed or finished. Review the conversation before sending again.")
             with self.db:
@@ -457,8 +457,6 @@ class Gateway:
             return dict(self.db.execute("SELECT * FROM messages WHERE id=?", (request_id,)).fetchone())
 
     async def steer_queued(self, session_id, message_id, expected_turn_id):
-        if is_grok(session_id):
-            raise ValueError("Native Grok follow-ups resume after the current work finishes.")
         if not isinstance(message_id, str) or not message_id:
             raise ValueError("message_id is required")
         if not isinstance(expected_turn_id, str) or not expected_turn_id:
@@ -474,6 +472,8 @@ class Gateway:
             session = await self.session(session_id, fresh=True)
             if not session["can_send"]:
                 raise ValueError(session["reason"] or "Connect to the Codex daemon to send messages")
+            if session.get("can_steer_queued") is False:
+                raise ValueError("This turn has no live steering channel. The message remains queued.")
             if expected_turn_id != session.get("active_turn_id"):
                 raise ValueError("The active turn changed or finished. The message remains queued.")
             inputs = self.saved_inputs(row)
@@ -575,6 +575,9 @@ class Gateway:
             return
         if turn_id != session["active_turn_id"] or session.get("cancellation_requested"):
             self.fail_queued(message, "The original turn changed or finished before steering was delivered.")
+            return
+        if session.get("can_steer") is False:
+            self.fail_queued(message, "The original turn has no live steering channel.")
             return
         await self.deliver(message["id"], "turn/steer", {
             "threadId": session_id, "expectedTurnId": turn_id, "input": self.saved_inputs(message),

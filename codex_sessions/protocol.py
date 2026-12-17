@@ -261,7 +261,7 @@ class Protocol:
                 "dashboard_url": f"http://127.0.0.1:{self.port}/sessions/{quote(session_id, safe='')}",
                 "guidance": ("Existing thread inspected without starting or resuming work, adopting it, or changing its context or children. "
                             "Use agents_wait or agents_result with a task handle; a saved MCP taskId still works with tasks/get. ") +
-                            ("Use agents_send to queue a follow-up in this Grok session. " if is_grok(session_id) else
+                            ("Use agents_send to steer a live Grok turn or queue a follow-up. Check can_steer for this session. " if is_grok(session_id) else
                              "Use agents_send for new guidance only when can_send is true; it steers active work by default, while mode=queue defers. ") +
                             "Use agents_cancel for one exact task or agents_stop for the agent and its descendants."}
 

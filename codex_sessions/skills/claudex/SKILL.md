@@ -56,7 +56,9 @@ the filtered transcript reference. Grok uses its native tools for Claude tool eq
 MCP configuration. Its permission policy controls tool access. Read-only launches use local file and search tools. Check the session details for the skills and MCP connections Grok actually advertised.
 Use Grok's native Agent tool for its own subagents. Image attachments are supplied as local paths for Grok's file reader.
 
-Grok follow-ups use `agents_send` with no mode or with `mode:"queue"`. The native CLI resumes the same conversation after the current work finishes.
+Grok uses native steering for live ACP turns. Omit `mode` to steer active work, use `mode:"queue"` to wait, or use `agents_steer`
+to move a queued receipt into the exact active turn. Check `can_steer` on the session. Read-only and headless fallback turns queue
+follow-ups and resume the same conversation.
 Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging a model or effort change for the next Claudex turn.
 
 ## Let Grok edit a worktree

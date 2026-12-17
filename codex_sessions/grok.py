@@ -15,6 +15,7 @@ from functools import lru_cache
 
 from .context_usage import snapshot
 
+from .grok_acp import GrokAcp
 from .grok_changes import project_edit
 from .grok_events import GrokEvents, blocked_permission
 from .launch_selection import selected
@@ -33,6 +34,12 @@ BRIDGE_NAMES = ("claudex", "codex-session", "codex-sessions", "codex-mcp", "code
 def owns(session_id):
     return isinstance(session_id, str) and session_id.startswith(PREFIX)
 
+
+
+def grok_prompt(inputs):
+    return "\n\n".join(item.get("text", "") if item["type"] == "text" else
+                       f"Attached image: {item['path']}\nRead this local image with your native file/image reader."
+                       for item in inputs if item.get("type") in ("text", "localImage"))
 
 def session_file(native_id, name):
     home = Path(os.environ.get("GROK_HOME", Path.home() / ".grok")).expanduser().resolve()
@@ -126,6 +133,7 @@ class Grok:
     def __init__(self, service, data_dir):
         self.service, self.db, self.data_dir = service, service.db, data_dir
         self.running = {}
+        self.acp_runs = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS grok_sessions (
                 id TEXT PRIMARY KEY, native_id TEXT NOT NULL UNIQUE, updated_at REAL NOT NULL,
@@ -253,7 +261,8 @@ class Grok:
                 "source": "claude", "origin": "grok", "provider": "grok", "status": status, "flags": [],
                 "created_at": row["created_at"], "updated_at": row["updated_at"], "archived": False, "tokens": 0,
                 "revision": f"grok:{row['updated_at']}:{self.service.revisions.get(row['id'], 0)}",
-                "can_send": available and status != "failed", "can_steer": False, "can_steer_queued": False,
+                "can_send": available and status != "failed", "can_steer": status != "active" or row["id"] in self.acp_runs,
+                "can_steer_queued": row["id"] in self.acp_runs,
                 "reason": failure or (None if available else "The Grok executable is unavailable."),
                 "activity": self.service.activity.snapshot(row["id"], status, []),
             }
@@ -309,6 +318,16 @@ class Grok:
         session_id = params["threadId"]
         if method == "turn/start":
             return await self.start(session_id, params["input"], model=params.get("model"), effort=params.get("effort"))
+        if method == "turn/steer":
+            active = self.running.get(session_id)
+            acp = self.acp_runs.get(session_id)
+            expected = params["expectedTurnId"]
+            if not acp or not active or active[0] != expected or not acp.active:
+                raise RpcError("The original Grok turn is no longer available for steering.", -32602)
+            text = grok_prompt(params["input"])
+            message_id = params.get("messageId") or str(uuid.uuid4())
+            await acp.steer(message_id, text, [{"type": "text", "text": text}])
+            return {"turnId": expected}
         if method == "turn/interrupt":
             if self.db.execute("SELECT 1 FROM grok_subagents WHERE id=?", (session_id,)).fetchone():
                 raise RpcError("This native Grok subagent is managed by its parent.", -32602)
@@ -346,9 +365,8 @@ class Grok:
         if model is None:
             model, effort = request["model"], request.get("effort")
         sandbox = SANDBOXES[agent["sandbox"]]
-        args = ["--cwd", agent["cwd"], "--resume" if row["initialized"] else "--session-id", row["native_id"],
-                "--output-format", "streaming-messages-json", "--include-partial-messages",
-                "--permission-mode", request.get("permission_mode", DEFAULT_PERMISSION_MODE), "--sandbox", sandbox]
+        mode = request.get("permission_mode", DEFAULT_PERMISSION_MODE)
+        args = ["--cwd", agent["cwd"], "--permission-mode", mode, "--sandbox", sandbox]
         if sandbox == "workspace":
             args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
         selection = request.get("inherit") or {}
@@ -372,29 +390,49 @@ class Grok:
             else:
                 for name in denied:
                     args.extend(("--deny", f"MCPTool({name}__*)"))
+        model_args = []
         if model != "grok":
-            args.extend(("--model", model))
+            model_args.extend(("--model", model))
         if effort:
-            args.extend(("--reasoning-effort", effort))
-        prompt = "\n\n".join(item.get("text", "") if item["type"] == "text" else
-                             f"Attached image: {item['path']}\nRead this local image with your native file/image reader."
-                             for item in inputs if item.get("type") in ("text", "localImage"))
+            model_args.extend(("--reasoning-effort", effort))
+        prompt = grok_prompt(inputs)
         turn_id, now = str(uuid.uuid4()), time.time()
-        with tempfile.NamedTemporaryFile(mode="w", prefix="grok-prompt-", dir=self.data_dir, encoding="utf-8", delete=False) as stream:
-            path = Path(stream.name)
-            stream.write(prompt)
-        try:
-            process = await asyncio.create_subprocess_exec(
-                executable, *args, "--prompt-file", str(path), cwd=agent["cwd"], stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024,
-                env=env, **detached_process_options())
-        except (OSError, asyncio.CancelledError) as exc:
-            path.unlink(missing_ok=True)
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-            raise RpcError("Could not start the Grok CLI. Check the executable and workspace.", -32602) from exc
+        native_id = row["native_id"]
+        acp, path = None, None
         events = GrokEvents(inputs[0]["text"])
         events.inventory = {"reasoning_effort": effort} if effort else {}
+        # Keep the native headless tool filter on read-only turns.
+        if sandbox != "read-only":
+            try:
+                acp = await GrokAcp.open(executable, args, agent["cwd"], env,
+                                         native_id if row["initialized"] else None, model_args, mode)
+            except (RpcError, OSError, TimeoutError):
+                pass
+        if acp:
+            process = acp.process
+            native_id = acp.session_id
+            events.initialized = True
+            previous = json.loads(row["inventory"])
+            events.inventory = {**previous, **events.inventory, "model": acp.model or model}
+            self.db.execute("UPDATE grok_sessions SET native_id=? WHERE id=?", (native_id, session_id))
+            self.acp_runs[session_id] = acp
+            acp.begin(prompt)
+        else:
+            with tempfile.NamedTemporaryFile(mode="w", prefix="grok-prompt-", dir=self.data_dir, encoding="utf-8", delete=False) as stream:
+                path = Path(stream.name)
+                stream.write(prompt)
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    executable, *args, *model_args, "--resume" if row["initialized"] else "--session-id", native_id,
+                    "--output-format", "streaming-messages-json", "--include-partial-messages",
+                    "--prompt-file", str(path), cwd=agent["cwd"], stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024,
+                    env=env, **detached_process_options())
+            except (OSError, asyncio.CancelledError) as exc:
+                path.unlink(missing_ok=True)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise RpcError("Could not start the Grok CLI. Check the executable and workspace.", -32602) from exc
         self.db.execute("INSERT INTO grok_turns VALUES (?,?,?,NULL,'inProgress',NULL)", (turn_id, session_id, now))
         self.db.execute("UPDATE grok_sessions SET updated_at=? WHERE id=?", (now, session_id))
         self.persist(session_id, turn_id, events)
@@ -403,7 +441,7 @@ class Grok:
         activity["turn_started_at"] = now
         self.service.activity.update(activity, {"phase": "working", "label": "Starting turn", "detail": "Grok CLI started"})
         stopped = asyncio.Event()
-        task = asyncio.create_task(self.consume(session_id, row["native_id"], agent["cwd"], turn, process, events, path, stopped))
+        task = asyncio.create_task(self.consume(session_id, native_id, agent["cwd"], turn, process, events, path, stopped, acp))
         self.running[session_id] = (turn_id, process, stopped, task)
         return {"turn": turn}
 
@@ -461,7 +499,7 @@ class Grok:
             events.put(marker)
         self.persist(identity, turn_id, child, root_id=root_id)
 
-    async def consume(self, session_id, native_id, cwd, turn, process, events, path, stopped):
+    async def consume(self, session_id, native_id, cwd, turn, process, events, path, stopped, acp=None):
         turn_id = turn["id"]
         error = None
         read = None
@@ -469,7 +507,7 @@ class Grok:
         saw_init = False
         try:
             while True:
-                read = read or asyncio.create_task(process.stdout.readline())
+                read = read or asyncio.create_task(acp.events.get() if acp else process.stdout.readline())
                 done, _ = await asyncio.wait((read,), timeout=0.3 if events.pending() else None)
                 if done:
                     line = read.result()
@@ -477,7 +515,7 @@ class Grok:
                     if not line:
                         break
                     try:
-                        event = json.loads(line)
+                        event = line if acp else json.loads(line)
                     except (ValueError, UnicodeError):
                         continue
                     if isinstance(event, dict):
@@ -488,7 +526,8 @@ class Grok:
                             break
                         if events.initialized and not saw_init:
                             saw_init = True
-                            path.unlink(missing_ok=True)
+                            if path:
+                                path.unlink(missing_ok=True)
                             if effort := await asyncio.to_thread(recorded_effort, native_id, events.inventory.get("model")):
                                 events.inventory["reasoning_effort"] = effort
                 if events.pending() and time.monotonic() - published >= .25:
@@ -496,7 +535,7 @@ class Grok:
                     self.persist(session_id, turn_id, events)
                     self.service.activity.hydrate(session_id, {**turn, "items": list(events.items.values())})
                     published = time.monotonic()
-            code = await asyncio.wait_for(process.wait(), timeout=15)
+            code = 0 if acp else await asyncio.wait_for(process.wait(), timeout=15)
             result = events.result or {}
             if not error and (code or not events.result or result.get("is_error")):
                 errors = result.get("errors") or []
@@ -513,7 +552,11 @@ class Grok:
             if read:
                 read.cancel()
                 await asyncio.gather(read, return_exceptions=True)
-            path.unlink(missing_ok=True)
+            if path:
+                path.unlink(missing_ok=True)
+            if acp:
+                self.acp_runs.pop(session_id, None)
+                await acp.close()
             status = "interrupted" if stopped.is_set() else "failed" if error else "completed"
             events.finish(status)
             await self.capture_media(events, cwd, turn_id)

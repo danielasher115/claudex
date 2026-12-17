@@ -24,7 +24,7 @@ def resolve_send(params, state):
         return result
     if state.get('can_steer') is False:
         if mode == 'steer' or result.get('expected_turn_id'):
-            raise ValueError('Grok follow-ups use mode="queue" and resume after current work finishes.')
+            raise ValueError('This Grok turn has no live steering channel. Use mode="queue" to send a follow-up.')
         result['mode'] = 'queue'
         return result
     active_turn = state.get('active_turn_id') if state.get('status') == 'active' else None
