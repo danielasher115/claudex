@@ -262,6 +262,8 @@ class Gateway:
                 for turn in result.get("data", []):
                     if turn.get("status") == "inProgress":
                         session["active_turn_id"] = turn["id"]
+                        if turn.get("permissionNotice"):
+                            session["permission_notice"] = turn["permissionNotice"]
                         session["active_root_turn_id"] = self.protocol.turns.root(session_id, turn)
                         self.protocol.turns.track(session_id, turn)
             except RpcError as exc:

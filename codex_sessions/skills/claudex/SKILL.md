@@ -69,8 +69,10 @@ rules, and hooks. Use `permission_mode:"auto"` when the user requests Grok Auto 
 such as Playwright. Use `sandbox:"workspace-write"` for a worktree that needs those tools. Auto Review follows Grok policy and can
 deny a call. For AWS CLI and other programs, run within the existing task scope and use the installed runtime's credentials and rules.
 
-When a headless Grok turn ends because a tool required interactive approval, the result includes `permission_block` with the
-tool name. Report that action to the caller and use the same session for a follow-up once the user has decided how to proceed.
+When a live Grok turn requests approval, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
+`agents_status` for the refusal. When the refusal cancels the native prompt, Claudex tries one continuation in the same saved
+session and tells Grok to respect the refusal. If the turn ends because a tool required interactive approval, the result includes
+`permission_block` with the tool name. Use the same session for a follow-up when ready.
 If permitted inputs or an alternative tool are available, include them in the follow-up. The original turn has ended.
 
 ## Select a partial handoff

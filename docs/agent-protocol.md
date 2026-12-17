@@ -162,7 +162,10 @@ Grok implementation tasks use `sandbox: "workspace-write"` and the exact worktre
 working-directory-scoped file edit and write grant to the native CLI for each turn. Grok still applies its deny and approval
 rules and hooks. To use the native Auto Review policy for shell commands and configured MCP servers, request `permission_mode: "auto"`.
 Without that option, Grok uses the allowlisted-tools mode. When the CLI ends a turn for lack of interactive approval, the caller's
-MCP task result includes `permission_block` with the tool and the terminal state.
+MCP task result includes `permission_block` with the tool and the terminal state. If a live ACP turn requests approval and offers
+a one-time refusal, Claudex declines the call. If Grok cancels its native prompt as a result, Claudex sends one continuation in
+the same session without retrying the blocked action. The parent can see the latest refusal in `agents_status`, `tasks/get`, and
+the result.
 
 Grok edits with recorded patch data appear in Changes as they arrive, including edits to Git-ignored files. Git workspace
 comparison continues to capture changes made through shell tools. Inherited context includes static rules from enabled Claude

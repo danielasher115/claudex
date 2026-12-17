@@ -5,6 +5,7 @@ import pytest
 
 from codex_sessions.gateway import Gateway
 from codex_sessions.grok import Grok
+from codex_sessions.mcp_tasks import Tasks
 
 
 FIXTURE = '''
@@ -28,9 +29,22 @@ for line in sys.stdin:
         emit(id=identity, result={"sessionId": session})
     elif method == "session/prompt":
         assert message["params"]["sessionId"] == session
+        if prompt is not None:
+            assert "Do not retry that action" in message["params"]["prompt"][0]["text"]
+            prompt = identity
+            continue
         prompt = identity
         emit(method="session/update", params={"sessionId": session, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working"}}})
+        emit(id="approval", method="session/request_permission", params={"sessionId": session,
+             "toolCall": {"toolCallId": "blocked_tool", "name": "web_fetch"}, "options": [
+                 {"optionId": "allow", "kind": "allow_once"},
+                 {"optionId": "permanent-no", "kind": "reject_always"},
+                 {"optionId": "one-time-no", "kind": "reject_once"},
+             ]})
+    elif identity == "approval":
+        assert message["result"]["outcome"] == {"outcome": "selected", "optionId": "one-time-no"}
+        emit(id=prompt, result={"stopReason": "cancelled"})
     elif method == "_x.ai/interject":
         data = message["params"]
         assert data["sessionId"] == session and prompt is not None
@@ -69,6 +83,15 @@ def test_native_grok_default_steer_queue_and_promote_keep_the_original_turn(tmp_
                                                         "inherit_context": False})
             sid, turn = launched["thread_id"], launched["turn_id"]
             assert (await dispatch("agents.status", {"thread_id": sid}))["can_steer"]
+            assert gateway.grok.catalog()["can_steer"]
+            task_id = f"c1:r:{sid}:{turn}:1000"
+            async with asyncio.timeout(5):
+                while True:
+                    active = await Tasks(dispatch).get(task_id)
+                    if "web_fetch" in active["statusMessage"]:
+                        break
+                    await asyncio.sleep(.05)
+            assert active["status"] == "working"
             immediate = await dispatch("agents.send", {"thread_id": sid, "text": "first steer"})
             queued = await dispatch("agents.send", {"thread_id": sid, "text": "second steer", "mode": "queue"})
             assert (immediate["mode"], immediate["status"], immediate["turn_id"]) == ("steer", "delivered", turn)
@@ -80,6 +103,7 @@ def test_native_grok_default_steer_queue_and_promote_keep_the_original_turn(tmp_
             )
             report = await dispatch("agents.wait", {"thread_id": sid, "turn_id": turn, "timeout_seconds": 10})
             assert (report["status"], report["report"]) == ("completed", "first steer and second steer")
+            assert (report["permission_notice"]["tool"], report["permission_notice"]["state"]) == ("web_fetch", "refused")
         finally:
             await gateway.grok.close()
             await gateway.changes.close()

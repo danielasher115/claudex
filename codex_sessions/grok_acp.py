@@ -16,6 +16,7 @@ class GrokAcp:
         self.responses = {}
         self.sequence = itertools.count(1)
         self.prompt_task = None
+        self.permission_refused = False
         self.interjections = set()
         self.reader = asyncio.create_task(self.read())
 
@@ -81,11 +82,10 @@ class GrokAcp:
                 identity = frame.get("id")
                 params = frame.get("params") or {}
                 if method and identity is not None:
-                    result = {"outcome": {"outcome": "cancelled"}} if method == "session/request_permission" else None
-                    if result is None:
-                        await self.send({"id": identity, "error": {"code": -32601, "message": "Unsupported client request"}})
+                    if method == "session/request_permission":
+                        await self.refuse_permission(identity, params)
                     else:
-                        await self.send({"id": identity, "result": result})
+                        await self.send({"id": identity, "error": {"code": -32601, "message": "Unsupported client request"}})
                     continue
                 if method == "session/update" and params.get("sessionId") == self.session_id and self.active:
                     self.events.put_nowait({"type": "acp_update", "update": params["update"]})
@@ -111,6 +111,20 @@ class GrokAcp:
                 if not future.done():
                     future.set_exception(RpcError("The Grok ACP connection closed."))
 
+    async def refuse_permission(self, identity, params):
+        outcome = {"outcome": "cancelled"}
+        if self.active and params.get("sessionId") == self.session_id:
+            for option in params.get("options") or []:
+                if (isinstance(option, dict) and option.get("kind") == "reject_once"
+                        and isinstance(option.get("optionId"), str) and option["optionId"]):
+                    outcome = {"outcome": "selected", "optionId": option["optionId"]}
+                    break
+            rejected = outcome["outcome"] == "selected"
+            self.permission_refused |= rejected
+            self.events.put_nowait({"type": "acp_permission_refusal", "toolCall": params.get("toolCall"),
+                                    "rejected": rejected})
+        await self.send({"id": identity, "result": {"outcome": outcome}})
+
     @property
     def active(self):
         return self.prompt_task is not None and not self.prompt_task.done() and not self.reader.done()
@@ -121,10 +135,19 @@ class GrokAcp:
     async def prompt(self, text):
         result = {"type": "result", "is_error": True}
         try:
-            response = await self.request("session/prompt", {
-                "sessionId": self.session_id, "prompt": [{"type": "text", "text": text}],
-            })
-            stop_reason = response.get("stopReason")
+            for recovering in (False, True):
+                self.permission_refused = False
+                response = await self.request("session/prompt", {
+                    "sessionId": self.session_id, "prompt": [{"type": "text", "text": text}],
+                })
+                stop_reason = response.get("stopReason")
+                if stop_reason != "cancelled" or recovering or not self.permission_refused:
+                    break
+                text = (
+                    "A tool call was refused by the permission policy. Do not retry that action or work around the refusal. "
+                    "Follow the original request's instructions for a refusal. If they allow it, complete any remaining work "
+                    "with permitted tools. Report the block if it prevents completion."
+                )
             result.update(stop_reason=stop_reason, is_error=stop_reason not in ("end_turn", "max_tokens"))
         except (RpcError, OSError) as exc:
             result["errors"] = [str(exc)]

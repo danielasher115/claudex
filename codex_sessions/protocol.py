@@ -272,6 +272,7 @@ class Protocol:
                 "cwd": session["cwd"], "model": session["model"], "flags": session.get("flags", []), "children": self.children(session_id), "messages": session.get("messages", []), "inherited_context": session.get("inherited_context"),
                 "can_send": session.get("can_send", False), "reason": session.get("reason"),
                 **({"permission_mode": session["permission_mode"]} if session.get("permission_mode") else {}),
+                **({"permission_notice": session["permission_notice"]} if session.get("permission_notice") else {}),
                 "provider": session.get("provider", "codex"), "can_steer": session.get("can_steer", True),
                 "effort": session.get("effort"), "next_turn_settings": session.get("next_turn_settings"),
                 "active_root_turn_id": session.get("active_root_turn_id"), "cancellation_requested": session.get("cancellation_requested", False),
@@ -341,6 +342,7 @@ class Protocol:
             structured = None
         return {"thread_id": session_id, "turn_id": turn["id"], "root_turn_id": root_turn_id, "status": "running" if turn.get("status") == "inProgress" else turn.get("status"), "report": report, "structured_result": structured,
                 **({"permission_block": turn["permissionBlock"]} if turn.get("permissionBlock") else {}),
+                **({"permission_notice": turn["permissionNotice"]} if turn.get("permissionNotice") else {}),
                 "started_at": turn.get("startedAt"), "completed_at": turn.get("completedAt"), "error": turn.get("error"), "changed_files": changed_files, "workspace_changes": workspace_changes, "commands": commands, "attachments": artifacts, "children": self.children(session_id), "inherited_context": inheritance}
 
     async def launch(self, body):

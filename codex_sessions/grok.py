@@ -172,9 +172,11 @@ class Grok:
         return shutil.which("grok") or shutil.which(str(native))
 
     def catalog(self):
-        return {"id": "grok", "name": "Grok", "available": bool(self.executable()),
+        available = bool(self.executable())
+        return {"id": "grok", "name": "Grok", "available": available,
                 "default_model": "grok", "model_description": "Uses the default model from Grok CLI. An explicit native model ID is optional.",
-                "can_steer": False}
+                "can_steer": available,
+                "steering_note": "Native workspace turns can be steered. Check agents_status.can_steer for the active turn."}
 
     def validate(self, model, effort, sandbox):
         if not self.executable():
@@ -303,12 +305,19 @@ class Grok:
         if full:
             rows = self.db.execute("SELECT payload FROM grok_items WHERE turn_id=? ORDER BY rowid", (row["id"],))
             result["items"] = self.transcript_items(row["session_id"], (value[0] for value in rows))
+        notice = self.db.execute("SELECT payload FROM grok_items WHERE turn_id=? AND id='permission-notice'",
+                                 (row["id"],)).fetchone()
+        if notice:
+            result["permissionNotice"] = json.loads(notice[0])["notice"]
         if row["status"] == "failed":
             failed = self.db.execute("""
                 SELECT payload FROM grok_items WHERE turn_id=? AND json_extract(payload, '$.status')='failed'
                 ORDER BY rowid DESC LIMIT 32
             """, (row["id"],))
             block = next((detail for value in failed if (detail := blocked_permission(json.loads(value[0])))), None)
+            if not block and notice:
+                detail = result["permissionNotice"]
+                block = {**detail, "state": "turn_ended", "message": f"{detail['message']} The turn ended."}
             if block:
                 result["permissionBlock"] = block
                 result["error"] = {"message": block["message"]}

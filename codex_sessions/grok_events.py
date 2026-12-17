@@ -17,6 +17,11 @@ def tool_text(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def permission_tool(*candidates):
+    return next((name for name in candidates if isinstance(name, str)
+                 and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name)), "tool call")
+
+
 def blocked_permission(item):
     if item.get("status") != "failed":
         return None
@@ -27,8 +32,7 @@ def blocked_permission(item):
     if not (re.search(r"\b(?:headless|non[- ]interactive)\b", text)
             and re.search(r"\b(?:approval|approve|permission)\b", text)):
         return None
-    tool = item.get("tool")
-    tool = tool if isinstance(tool, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", tool) else "tool call"
+    tool = permission_tool(item.get("tool"))
     return {
         "tool": tool,
         "state": "turn_ended",
@@ -294,6 +298,15 @@ class GrokEvents:
             return
         if kind == "acp_update":
             self.acp_update(event["update"])
+        elif kind == "acp_permission_refusal":
+            self.acp_text = None
+            call = event.get("toolCall") or {}
+            item = self.items.get(call.get("toolCallId")) or {}
+            tool = permission_tool(item.get("tool"), call.get("name"), call.get("title"), call.get("kind"))
+            state = "refused" if event["rejected"] else "cancelled"
+            self.put({"id": "permission-notice", "type": "permissionNotice", "notice": {
+                "tool": tool, "state": state, "message": f"Grok's background permission request for {tool} was {state}."
+            }})
         elif kind == "acp_interjection":
             self.acp_text = None
             identity = event.get("id") or f"interjection-{len(self.items)}"

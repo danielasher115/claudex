@@ -123,6 +123,8 @@ class Tasks:
         if state["status"] == "active" and state.get("active_turn_id") and turn_id in (state["active_turn_id"], state.get("active_root_turn_id")):
             flags = state.get("flags") or []
             message = f"{runtime} is waiting for its original approval client" if "waitingOnApproval" in flags else f"{runtime} is working"
+            if notice := state.get("permission_notice"):
+                message = notice["message"]
             if state.get("cancellation_requested"):
                 message = f"Cancellation requested; waiting for {runtime} to stop"
                 if state.get("cancellation_error"):
