@@ -20,7 +20,8 @@ def large_result():
         "messages": [{"id": "message", "mode": "queue", "status": "queued", "error": None, "turn_id": None,
                       "created_at": 1, "text": "Follow-up " * 20000}],
         "commands": [{"command": "command" * 20000, "exitCode": 0, "status": "completed"}],
-        "changed_files": [{"path": "a.py", "kind": "update", "move_path": "b.py", "diff": "patch" * 20000}],
+        "changed_files": [{"path": "a.py", "kind": "update", "diff": "patch" * 20000},
+                          {"path": "a.py", "kind": "update", "move_path": "b.py"}],
         "workspace_changes": {"source": "git", "warning": "An unreadable file was omitted", "diff": "patch" * 20000},
     }
 

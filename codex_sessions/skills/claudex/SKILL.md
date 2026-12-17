@@ -53,7 +53,8 @@ Omit `model` or use `"grok"` for the CLI default. Pass an exact Grok CLI model I
 
 Keep `inherit_context:true` for Grok. The gateway supplies caller instructions, scoped rules, memories, skill paths, a focused handoff, and
 the filtered transcript reference. Grok uses its native tools for Claude tool equivalents and discovers compatible local skills, hooks, and
-MCP configuration. Its permission policy controls tool access. Read-only launches use local file and search tools. Check the session details for the skills and MCP connections Grok actually advertised.
+MCP configuration. Use inherited Claude slash names such as `/devops:verifying-work` to identify the skill file for Grok to read.
+Its permission policy controls tool access. Read-only launches use local file and search tools. Check the session details for the skills and MCP connections Grok actually advertised.
 Use Grok's native Agent tool for its own subagents. Image attachments are supplied as local paths for Grok's file reader.
 
 Grok uses native steering for live ACP turns. Omit `mode` to steer active work, use `mode:"queue"` to wait, or use `agents_steer`
@@ -66,7 +67,8 @@ Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging
 For implementation work, set `sandbox: "workspace-write"` and set `cwd` to the intended worktree. Claudex grants Grok's native
 file tools permission to edit and write inside that directory on launch and resume. Grok still applies its deny rules, approval
 rules, and hooks. Use `permission_mode:"auto"` when the user requests Grok Auto Review for shell commands or configured MCP tools
-such as a browser. Use `sandbox:"workspace-write"` for a worktree that needs those tools. For browser work, have Grok discover the
+such as a browser. On an existing Grok thread, call `agents_set_model` with just the thread ID and `permission_mode:"auto"`, then
+send the next iteration. The current turn retains its original mode. Use `sandbox:"workspace-write"` for a worktree that needs those tools. For browser work, have Grok discover the
 configured browser MCP with its native tool search and use the browser's navigation, snapshot, interaction, or screenshot tools.
 Auto Review follows Grok policy and can deny a call. For AWS CLI and other programs, use the installed runtime's credentials and rules.
 

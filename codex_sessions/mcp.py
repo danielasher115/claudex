@@ -7,6 +7,7 @@ from urllib.parse import quote
 from . import __version__
 from .client import call, endpoint
 from .interfaces import tools
+from .delivery import steer_receipt
 from .mcp_tasks import Tasks, tool_result
 from .guide import SKILL_NAME, SKILL_URI, read_skill
 
@@ -19,7 +20,7 @@ INSTRUCTIONS = (
     "When selecting a Codex model in agents_launch, use a family name such as astra, sol, luna or terra from models_list.model_aliases. "
     "Each family resolves to its latest advertised model. Use a versioned ID only if the user asks for a specific version. "
     "For Grok, call agents_launch with provider=grok and omit model to use the native Grok CLI default. "
-    "Grok uses its own login and queues follow-ups to resume the same session. "
+    "Grok uses its own login and resumes the same session for follow-ups. Update its subsequent approval policy using agents_set_model with permission_mode. "
     "Default Codex effort is high. Give the agent a focused prompt and any needed session_summary. "
     "Use agents_set_model only when the user asks or keeping this thread is clearly more suitable than starting fresh. "
     "It applies on a subsequent Claudex turn. Switching can write a fresh prompt cache and increase token usage. "
@@ -28,7 +29,7 @@ INSTRUCTIONS = (
     "Use inherit for a partial handoff and account_usage for both plans. "
     "inherit_context=false deliberately creates an isolated handoff; never use it silently to bypass an export error. "
     "Save thread/turn/message handles or the MCP taskId. Continue parent work and wait on those exact handles with agents_wait "
-    "(up to 60 seconds), or tasks/get for an MCP task. Repeated agents_list/status enumeration wastes context. "
+    "(up to 60 seconds), or tasks/get for an MCP task. A steer returns a receipt on delivery. Get the report from the original turn. "
     "Status, attach, wait and result use compact summaries by default; final reports are complete. Use fields for exact selected "
     "values or detail=full for commands, patches, queued-message text and inherited source inventories. "
     "Code Mode callers can batch independent read calls, keep handles in JavaScript, wait locally across running responses, "
@@ -61,6 +62,8 @@ class Bridge:
         receipt = await asyncio.shield(pending)
         if task_id := receipt.get("taskId"):
             await self.tasks.cancel(task_id)
+        elif name == "agents_send" and steer_receipt(receipt.get("thread_id"), receipt):
+            return
         elif turn_id := receipt.get("turn_id"):
             await self.operation("agents.cancel", {"thread_id": receipt.get("thread_id"), "turn_id": turn_id})
         elif name == "agents_send" and receipt.get("id"):

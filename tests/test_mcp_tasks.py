@@ -157,34 +157,27 @@ def test_message_tasks_explain_delivery_at_start_and_after_bridge_restart(mode, 
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("turn_status,active,flags,task_status,words", [
-    ("running", True, ["waitingOnApproval"], "working", ("steering delivered", "approval")),
-    ("starting", False, [], "working", ("steering delivered", "waiting")),
-    ("completed", False, [], "completed", ("steering delivered", "completed")),
-    ("failed", False, [], "failed", ("steering delivered", "failed")),
-    ("interrupted", False, [], "cancelled", ("steering delivered", "interrupted")),
-])
-def test_steering_receipt_remains_visible_while_following_its_turn(turn_status, active, flags, task_status, words):
+def test_delivered_steer_has_a_short_receipt_and_never_reads_or_cancels_the_turn():
     async def check():
         gateway = Gateway()
-        started = await Tasks(gateway).start("agents_send", {"thread_id": THREAD, "text": "Guidance"})
+        tasks = Tasks(gateway)
+        launched = await tasks.start("agents_launch", {"prompt": "Work"})
+        queued = await tasks.start("agents_send", {"thread_id": THREAD, "text": "Guidance"})
         gateway.messages[0].update(mode="steer", status="delivered", turn_id=TURN)
-        gateway.active = TURN if active else NEXT
-        gateway.results[TURN] = {"status": turn_status, "report": "Result", "error": "Turn error"}
-
-        async def operation(method, params):
-            result = await gateway(method, params)
-            if method == "agents.status":
-                result["flags"] = flags
-            return result
-
-        task = await Tasks(operation).get(started["taskId"])
-        assert task["status"] == task_status
-        meta = task["_meta"]["codexSessions"]
-        assert {key: meta.get(key) for key in ("messageId", "deliveryMode", "deliveryStatus", "turnId")} == {
-            "messageId": MESSAGE, "deliveryMode": "steer", "deliveryStatus": "delivered", "turnId": TURN,
+        steer = await Tasks(gateway).get(queued["taskId"])
+        assert steer["status"] == "completed"
+        assert steer["result"]["structuredContent"] == {
+            "thread_id": THREAD, "turn_id": TURN, "message_id": MESSAGE, "mode": "steer", "status": "delivered",
         }
-        assert all(word in task["statusMessage"].lower() for word in words)
+        assert steer["statusMessage"] == "Steering delivered to the active turn"
+        await tasks.cancel(queued["taskId"])
+        assert not any(method in ("agents.result", "agents.cancel") for method, _ in gateway.calls)
+        gateway.results[TURN] = {"status": "completed", "report": "Unique complete report"}
+        gateway.active = None
+        completion = await tasks.get(launched["taskId"])
+        assert completion["result"]["structuredContent"]["report"] == "Unique complete report"
+        assert str(completion).count("Unique complete report") == 1
+        assert await tasks.get(queued["taskId"]) == steer
     asyncio.run(check())
 
 

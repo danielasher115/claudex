@@ -7,12 +7,14 @@ import uuid
 from datetime import UTC, datetime
 from urllib.parse import quote
 
+from .delivery import steer_receipt
+
 TERMINAL = {"completed", "failed", "cancelled"}
 CANCEL_TIMEOUT = 5
 
 
-def tool_result(data, error=False):
-    result = {"content": [{"type": "text", "text": json.dumps(data)}], "isError": error}
+def tool_result(data, error=False, *, text=None):
+    result = {"content": [{"type": "text", "text": json.dumps(data) if text is None else text}], "isError": error}
     if isinstance(data, dict):
         result["structuredContent"] = data
     return result
@@ -63,14 +65,17 @@ class Tasks:
                 message = "Sending steering to the active turn" if mode == "steer" else "Sending the queued message"
             elif delivery_status == "delivered" and turn_id:
                 delivery = "Steering delivered to the active turn" if mode == "steer" else "Queued message delivered"
-                message = f"{delivery}; {message}"
+                message = f"{delivery}; {message}" if message else delivery
         result = {"taskId": task_id, "status": status, "statusMessage": message,
                   "createdAt": timestamp(created), "lastUpdatedAt": timestamp(max(data.get("completed_at") or created, created)) if data else timestamp(created),
                   "ttlMs": None, "pollIntervalMs": 2000,
                   "_meta": {"codexSessions": meta}}
         if data is not None:
-            value = {**data, "thread_id": thread_id, "threadId": thread_id, "content": data.get("report", ""), "dashboardUrl": url}
-            result["result"] = tool_result(value, status in ("failed", "cancelled"))
+            value = {**data, "thread_id": thread_id}
+            if "report" in data:
+                value.update(threadId=thread_id, dashboardUrl=url)
+            failed = status in ("failed", "cancelled")
+            result["result"] = tool_result(value, failed, text=None if failed else message)
         if status == "failed":
             error = data.get("error") if data else None
             if isinstance(error, dict):
@@ -95,6 +100,8 @@ class Tasks:
             kind == "m" and receipt.get("status") not in ("queued", "sending", "delivered")
         ):
             return await self.get(task_id)
+        if kind == "m" and (delivered := steer_receipt(thread_id, receipt)):
+            return self.format(task_id, "completed", "", turn_id=delivered["turn_id"], data=delivered, receipt=receipt)
         runtime = "Grok" if thread_id.startswith("grok:") else "Codex"
         return self.format(task_id, "working", f"{runtime} is working", turn_id=receipt.get("turn_id"),
                            receipt=receipt if kind == "m" else None, inheritance=receipt.get("inherited_context"))
@@ -117,6 +124,8 @@ class Tasks:
                 status = "cancelled" if status == "cancelled" else "failed"
                 return self.format(task_id, status, receipt.get("error") or f"Message {receipt['status']}",
                                    data={"status": receipt["status"], "error": receipt.get("error"), "message_id": source_id}, receipt=receipt)
+            if delivered := steer_receipt(thread_id, receipt):
+                return self.format(task_id, "completed", "", turn_id=delivered["turn_id"], data=delivered, receipt=receipt)
             turn_id = receipt.get("turn_id")
             if not turn_id:
                 raise ValueError("Delivered message has no confirmed turn; inspect the session before retrying")

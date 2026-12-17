@@ -138,6 +138,23 @@ def installed_plugin_path(versions, workspace_roots):
     return max(candidates)[2] if candidates else None
 
 
+def session_rule_paths(document):
+    hooks = document.get("hooks", document) if isinstance(document, dict) else {}
+    groups = hooks.get("SessionStart", []) if isinstance(hooks, dict) else []
+    for group in groups if isinstance(groups, list) else []:
+        entries = group.get("hooks") if isinstance(group, dict) else None
+        for hook in entries if isinstance(entries, list) else []:
+            if not isinstance(hook, dict) or hook.get("type") != "command" or hook.get("if"):
+                continue
+            command = hook.get("command")
+            match = re.fullmatch(
+                r'cat[ 	]+"\$\{CLAUDE_PLUGIN_ROOT\}/([a-zA-Z0-9_./-]+\.md)"[ 	]*',
+                command.strip(),
+            ) if isinstance(command, str) else None
+            if match:
+                yield match[1]
+
+
 def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None):
     explicit_home = home is not None
     cwd, home = local_path(cwd).resolve(), local_path(home or Path.home()).resolve()
@@ -162,7 +179,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
     import_scopes = [project_root, *user_scopes]
     seen, emitted = set(), set()
 
-    def preflight(path, base=None, roots=None, exact=()):
+    def preflight(path, base=None, roots=None, exact=(), *, skill_links=False):
         try:
             path = local_path(path)
             if base is not None and not path.is_absolute():
@@ -183,19 +200,21 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
                     if part is not None:
                         current /= part
                     try:
-                        attributes = getattr(current.lstat(), "st_file_attributes", 0)
+                        info = current.lstat()
+                        attributes = getattr(info, "st_file_attributes", 0)
                     except FileNotFoundError:
                         break
                     except OSError:
                         result["warnings"].append(f"Could not inspect context path {current}")
                         return None
-                    if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                    symlink = getattr(info, "st_reparse_tag", None) == getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+                    if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400) and not (skill_links and symlink):
                         result["warnings"].append(f"Skipped Windows context reparse point {current}")
                         return None
         return path
 
-    def allowed(path, roots=(), exact=(), settings=False):
-        path = preflight(path, roots=roots, exact=exact)
+    def allowed(path, roots=(), exact=(), settings=False, *, skill_links=False):
+        path = preflight(path, roots=roots, exact=exact, skill_links=skill_links)
         if path is None:
             return False
         try:
@@ -212,8 +231,8 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
             return False
         return True
 
-    def read(path, roots=(), exact=(), settings=False):
-        if not allowed(path, roots, exact, settings):
+    def read(path, roots=(), exact=(), settings=False, *, skill_links=False):
+        if not allowed(path, roots, exact, settings, skill_links=skill_links):
             return None
         try:
             text = path.read_text(encoding="utf-8")
@@ -378,6 +397,21 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
                     continue
                 start = len(result["instructions"])
                 add_rules(root / "rules", cwd)
+                for relative in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "hooks/hooks.json"):
+                    metadata = root / relative
+                    if not allowed(metadata, [root]) or not metadata.is_file():
+                        continue
+                    raw = read(metadata, roots=[root])
+                    try:
+                        document = json.loads(raw) if raw is not None else {}
+                    except ValueError:
+                        result["warnings"].append(f"Skipped invalid plugin metadata {metadata}")
+                        continue
+                    if relative.endswith("marketplace.json") and isinstance(document, dict):
+                        document = next((entry for entry in (document.get("plugins") or [])
+                                         if isinstance(entry, dict) and entry.get("name") == name.split("@", 1)[0]), {})
+                    for filename in session_rule_paths(document):
+                        add(root / filename, "instructions", roots=[root])
                 for item in result["instructions"][start:]:
                     item["plugin"] = name
                 skills = root / "skills"
@@ -387,11 +421,16 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
             result["warnings"].append("The enabled-plugin context could not be read")
     skill_paths = set()
     for root, scopes in skill_roots:
-        root = preflight(root)
-        if root is None or not root.is_dir() or not allowed(root, scopes):
+        project_skill = root.is_relative_to(project_root) or root.is_relative_to(shared_root)
+        if project_skill:
+            scopes = [*scopes, project_root, shared_root]
+        root = preflight(root, skill_links=project_skill)
+        if root is None or not allowed(root, scopes, skill_links=project_skill) or not root.is_dir():
             continue
         try:
-            children = [path for path in sorted(root.iterdir()) if preflight(path) is not None and path.is_dir()]
+            children = [path for path in sorted(root.iterdir())
+                        if (allowed(path, scopes, skill_links=True) if project_skill else preflight(path) is not None)
+                        and path.is_dir()]
         except OSError:
             result["warnings"].append(f"Could not inspect context directory {root}")
             continue
@@ -401,13 +440,13 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
                 selected_scopes.extend(user_skill_roots)
                 if path.parent != root and path.parent.is_symlink():
                     selected_scopes.append(path.parent.resolve())
-            if not allowed(path, selected_scopes) or not path.is_file():
+            if not allowed(path, selected_scopes, skill_links=project_skill) or not path.is_file():
                 continue
             resolved = path.resolve()
             if resolved in skill_paths:
                 continue
             skill_paths.add(resolved)
-            body = read(path, selected_scopes)
+            body = read(path, selected_scopes, skill_links=project_skill)
             if body is None:
                 continue
             name = re.search(r"^name:\s*(.+)$", body, re.MULTILINE)
@@ -442,7 +481,10 @@ def render(context, runtime="Codex"):
     )
     sections = [f"Inherited caller context. Explicit instructions in the current task take precedence over inherited preferences. Apply saved preferences within the native {runtime} runtime. Use its configured permissions, supported hooks and available tools. Do not assume tools or credentials exist merely because they were available to the caller."]
     for field in ("instructions", "memories"):
-        for item in context.get(field, []):
+        items = context.get(field, [])
+        if runtime == "Grok" and field == "instructions":
+            items = sorted(items, key=lambda item: not item.get("plugin"))
+        for item in items:
             condition = item.get("condition")
             scope = f"Apply only when working with files matching this rule's paths frontmatter, relative to {condition['base']}.\n" if condition else ""
             owner = f" from plugin {item['plugin']}" if item.get("plugin") else ""
@@ -450,11 +492,17 @@ def render(context, runtime="Codex"):
     if context.get("session_summary"):
         sections.append("Caller-provided current-session summary:\n" + context["session_summary"])
     if context.get("skills"):
-        sections.append(f"Available inherited skills. Read the SKILL.md at the listed path before applying a skill; resolve its resources relative to that path. Map tool names to the native {runtime} equivalents when appropriate.\n" + "\n".join(f"- {s['name']}: {s.get('description', '')} (file: {s['path']})" for s in context["skills"]))
+        skills = []
+        for skill in context["skills"]:
+            name = skill["name"]
+            if plugin := skill.get("plugin"):
+                name = f"/{plugin.split('@', 1)[0]}:{name}"
+            skills.append(f"- {name}: {skill.get('description', '')} (file: {skill['path']})")
+        sections.append(f"Available inherited skills. Resolve Claude slash skills by the listed name and read their SKILL.md with the native file tool. Resolve sibling resources relative to that file. Map tool names to the native {runtime} equivalents.\n" + "\n".join(skills))
     if context.get("settings"):
         sections.append("Portable caller preferences (native runtime permissions remain authoritative):\n" + json.dumps(context["settings"], ensure_ascii=False))
     if context.get("warnings"):
-        sections.append("Context capture notices:\n" + "\n".join(context["warnings"]))
+        sections.append("Context capture notices:\n" + "\n".join(dict.fromkeys(context["warnings"])))
     if context.get("provider") == "claude":
         sections.append(f"Translate Claude tool references by capability. {tool_mapping} Read applicable nested CLAUDE.md, CLAUDE.local.md and .claude/rules before working in a subdirectory. Skill paths and their relative resources refer to the inherited files. Historical caller messages are supplied separately as reference evidence.")
     return "\n\n".join(sections)
@@ -480,7 +528,7 @@ def merge(base, supplied):
         if not isinstance(supplied["session_summary"], str):
             raise ValueError("context.session_summary must be text")
         result["session_summary"] = supplied["session_summary"]
-    result["warnings"] = base.get("warnings", []) + supplied.get("warnings", [])
+    result["warnings"] = list(dict.fromkeys([*base.get("warnings", []), *supplied.get("warnings", [])]))
     for field in ("settings_sources", "memory_roots"):
         result[field] = list(dict.fromkeys([*base.get(field, []), *supplied.get(field, [])]))
     result["provider"] = supplied.get("provider", base.get("provider", "caller"))
@@ -501,7 +549,7 @@ def merge(base, supplied):
 
 def report(context):
     return {"provider": context.get("provider", "caller"), "instruction_files": len(context.get("instructions", [])), "memory_files": len(context.get("memories", [])), "skills": len(context.get("skills", [])),
-            "settings": list(context.get("settings", {})), "has_session_summary": bool(context.get("session_summary")), "unsupported_settings": context.get("unsupported_settings", []), "warnings": context.get("warnings", []),
+            "settings": list(context.get("settings", {})), "has_session_summary": bool(context.get("session_summary")), "unsupported_settings": context.get("unsupported_settings", []), "warnings": list(dict.fromkeys(context.get("warnings", []))),
             "sources": [item["source"] for field in ("instructions", "memories") for item in context.get(field, [])],
             "settings_sources": context.get("settings_sources", []), "memory_roots": context.get("memory_roots", []),
             "conditional_rules": sum(bool(item.get("condition")) for item in context.get("instructions", [])),

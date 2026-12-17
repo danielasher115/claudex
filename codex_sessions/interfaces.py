@@ -53,9 +53,11 @@ def tools(native=False):
                        "inputSchema": {"type": "object", "properties": {"provider": {"type": "string", "enum": ["codex", "grok"]},
                            "refresh": {"type": "boolean"}}, "additionalProperties": False}})
         result.append({"name": "agents_set_model",
-                       "description": "Save a model or effort for subsequent Claudex turns on the same thread. The active turn continues. Switching may reprocess context and write a fresh prompt cache, increasing token usage. Use only when the user asks or retaining this thread is clearly more suitable than a fresh session.",
+                       "description": "Save a model, effort, or Grok permission mode for the next Claudex turn on this thread. The active turn continues. Change model or effort only when requested or clearly preferable to a fresh session, since the change can incur a new cache write.",
                        "inputSchema": {"type": "object", "properties": {**thread, "model": PROPERTIES["model"],
-                           "effort": {"type": "string", "description": "A reasoning effort advertised for this model by models_list."}},
+                           "effort": {"type": "string", "description": "A reasoning effort advertised for this model by models_list."},
+                           "permission_mode": {"type": "string", "enum": ["dontAsk", "auto"],
+                                               "description": "Grok only. Save the approval policy for subsequent turns without changing model or effort."}},
                            "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_cancel", "description": "Cancel only the exact original turn_id or queued message_id. Does not stop newer work or clear other queued messages. Use agents_stop for a whole agent/group.",
                        "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"}, "message_id": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})

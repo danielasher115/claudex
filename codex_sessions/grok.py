@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 from functools import lru_cache
+from typing import NamedTuple
 
 from .context_usage import snapshot
 
@@ -33,6 +34,10 @@ BRIDGE_NAMES = ("claudex", "codex-session", "codex-sessions", "codex-mcp", "code
 
 def owns(session_id):
     return isinstance(session_id, str) and session_id.startswith(PREFIX)
+
+
+def configured_permission_mode(request):
+    return request.get("next_permission_mode", request.get("permission_mode", DEFAULT_PERMISSION_MODE))
 
 
 
@@ -127,6 +132,14 @@ async def grok_mcp_denies(executable, cwd, selection):
     return tuple(sorted(denied | set(BRIDGE_NAMES)))
 
 
+class RunningTurn(NamedTuple):
+    id: str
+    process: asyncio.subprocess.Process
+    stopped: asyncio.Event
+    task: asyncio.Task
+    permission_mode: str
+
+
 class Grok:
     owns = staticmethod(owns)
 
@@ -194,6 +207,10 @@ class Grok:
         self.db.execute("INSERT INTO grok_sessions(id,native_id,updated_at,model,effort,preview) VALUES (?,?,?,?,?,?)",
                         (session_id, native_id, time.time(), model, effort, prompt.replace("\n", " ")[:240]))
         return session_id
+
+    def active_permission_mode(self, session_id):
+        active = self.running.get(session_id)
+        return active.permission_mode if active else None
 
     def inventory(self, session_id):
         row = self.db.execute("SELECT inventory FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
@@ -331,7 +348,7 @@ class Grok:
             active = self.running.get(session_id)
             acp = self.acp_runs.get(session_id)
             expected = params["expectedTurnId"]
-            if not acp or not active or active[0] != expected or not acp.active:
+            if not acp or not active or active.id != expected or not acp.active:
                 raise RpcError("The original Grok turn is no longer available for steering.", -32602)
             text = grok_prompt(params["input"])
             message_id = params.get("messageId") or str(uuid.uuid4())
@@ -341,9 +358,9 @@ class Grok:
             if self.db.execute("SELECT 1 FROM grok_subagents WHERE id=?", (session_id,)).fetchone():
                 raise RpcError("This native Grok subagent is managed by its parent.", -32602)
             active = self.running.get(session_id)
-            if active and active[0] == params["turnId"]:
-                active[2].set()
-                await self.terminate(active[1])
+            if active and active.id == params["turnId"]:
+                active.stopped.set()
+                await self.terminate(active.process)
             return {}
         if method == "thread/read":
             summary = next(self.summaries(session_id), None)
@@ -374,7 +391,7 @@ class Grok:
         if model is None:
             model, effort = request["model"], request.get("effort")
         sandbox = SANDBOXES[agent["sandbox"]]
-        mode = request.get("permission_mode", DEFAULT_PERMISSION_MODE)
+        mode = configured_permission_mode(request)
         args = ["--cwd", agent["cwd"], "--permission-mode", mode, "--sandbox", sandbox]
         if sandbox == "workspace":
             args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
@@ -451,7 +468,7 @@ class Grok:
         self.service.activity.update(activity, {"phase": "working", "label": "Starting turn", "detail": "Grok CLI started"})
         stopped = asyncio.Event()
         task = asyncio.create_task(self.consume(session_id, native_id, agent["cwd"], turn, process, events, path, stopped, acp))
-        self.running[session_id] = (turn_id, process, stopped, task)
+        self.running[session_id] = RunningTurn(turn_id, process, stopped, task, mode)
         return {"turn": turn}
 
     @staticmethod
@@ -604,7 +621,7 @@ class Grok:
 
     async def close(self):
         running = list(self.running.values())
-        for _, _, stopped, _ in running:
-            stopped.set()
-        await asyncio.gather(*(self.terminate(process) for _, process, _, _ in running))
-        await asyncio.gather(*(task for _, _, _, task in running))
+        for turn in running:
+            turn.stopped.set()
+        await asyncio.gather(*(self.terminate(turn.process) for turn in running))
+        await asyncio.gather(*(turn.task for turn in running))

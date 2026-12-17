@@ -25,7 +25,9 @@ from pathlib import Path
 args = sys.argv[1:]
 cwd = Path(args[args.index("--cwd") + 1])
 sandbox = args[args.index("--sandbox") + 1]
-assert args[args.index("--permission-mode") + 1] == ("auto" if sandbox == "workspace" else "dontAsk")
+initial_mode = "auto" if sandbox == "workspace" else "dontAsk"
+expected_mode = ("dontAsk" if initial_mode == "auto" else "auto") if "--resume" in args else initial_mode
+assert args[args.index("--permission-mode") + 1] == expected_mode
 allows = {args[index + 1] for index, arg in enumerate(args) if arg == "--allow"}
 assert allows == ({"Edit(./**)", "Write(./**)"} if sandbox == "workspace" else set())
 assert "MCPTool(claudex__*)" in args
@@ -170,6 +172,12 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             staged = await call("agents_set_model", {"thread_id": session_id, "model": "grok-alternate", "effort": "xhigh"})
             assert staged["applies_to"] == "next_turn"
             assert (await gateway.session(session_id))["model"] == "grok-native-fixture"
+            initial_mode = "auto" if sandbox == "workspace-write" else "dontAsk"
+            next_mode = "dontAsk" if initial_mode == "auto" else "auto"
+            permission = await call("agents_set_model", {"thread_id": session_id, "permission_mode": next_mode})
+            assert permission == {"thread_id": session_id, "applies_to": "next_turn", "permission_mode": next_mode}
+            settings = await call("agents_status", {"thread_id": session_id})
+            assert (settings["permission_mode"], settings["next_permission_mode"]) == (initial_mode, next_mode)
             active = await request("tasks/get", {"taskId": task_id})
             assert active["status"] == "working"
             followup = await call("agents_send", {"thread_id": session_id, "text": "Check the earlier file"})
@@ -234,6 +242,7 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             assert second["turn_id"] != turn_id
             summary = await resumed.session(session_id)
             assert (summary["model"], summary["effort"]) == ("grok-alternate", "xhigh")
+            assert summary["permission_mode"] == next_mode
             assert (await resumed.protocol.attach(session_id))["provider"] == "grok"
             history = await resumed.page(session_id, compact=True)
             assert [item["text"] for item in history["items"] if item.get("phase") == "final_answer"] == [

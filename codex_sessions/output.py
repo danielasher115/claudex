@@ -6,7 +6,7 @@ SELECTABLE_FIELDS = frozenset({
     "inherited_context", "can_send", "reason", "active_root_turn_id", "cancellation_requested", "cancellation_error",
     "attachment_mode", "gateway_managed", "launch_turn_id", "task_handles", "dashboard_url", "guidance", "turn_id",
     "root_turn_id", "message_id", "error", "report", "structured_result", "started_at", "completed_at", "changed_files",
-    "workspace_changes", "commands", "attachments", "provider", "can_steer", "permission_mode", "permission_block", "permission_notice",
+    "workspace_changes", "commands", "attachments", "provider", "can_steer", "permission_mode", "next_permission_mode", "permission_block", "permission_notice",
 })
 HANDLES = frozenset({
     "thread_id", "status", "error", "turn_id", "root_turn_id", "message_id", "active_turn_id", "active_root_turn_id",
@@ -48,10 +48,13 @@ def observation(data, detail="summary", fields=None):
         result["workspace_changes"] = {key: value for key, value in workspace.items() if key != "diff"}
         result["workspace_changes"]["diff_available"] = bool(workspace.get("diff"))
     if "changed_files" in data:
-        result["changed_files"] = [
-            {**{key: value for key, value in change.items() if key != "diff"}, "diff_available": bool(change.get("diff"))}
-            for change in data["changed_files"]
-        ]
+        files = {}
+        for change in data["changed_files"]:
+            path = change["path"]
+            previous = files.get(path, {})
+            files[path] = {key: value for key, value in change.items() if key != "diff"}
+            files[path]["diff_available"] = bool(change.get("diff") or change.get("diff_available") or previous.get("diff_available"))
+        result["changed_files"] = list(files.values())
     omitted = [key for key in data if key not in result or result[key] != data[key]]
     if omitted:
         result["details_available"] = omitted

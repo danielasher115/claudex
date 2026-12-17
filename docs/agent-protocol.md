@@ -110,7 +110,10 @@ Aliases remain `opus` / `fable` for Astra, `sonnet` for the latest workhorse, an
 The gateway defaults to high reasoning effort when the model supports it. Explicit per-task and compatible inherited preferences
 are preserved. Supported efforts and modalities come from the live runtime.
 
-Use `agents.set_model` to keep the same thread while changing the model, effort, or both. The equivalent MCP tool is `agents_set_model`.
+Use `agents.set_model` to change the model, effort, or Grok permission mode on a subsequent turn. The equivalent MCP tool is
+`agents_set_model`. Pass `{"thread_id":"…","permission_mode":"auto"}` to apply Auto Review to later Grok turns on the same session.
+This changes only permission mode. An active turn keeps its current mode. Status shows `next_permission_mode` when the saved setting
+differs from the active one.
 The setting applies to subsequent turns started through Claudex, including the next queued follow-up. The active turn keeps running.
 Saving preferences alone does not make a model request. Applying them can require a fresh prompt cache write and may increase token usage.
 Agents should use this only at the user's request or when retaining the conversation is clearly preferable to starting fresh.
@@ -146,6 +149,8 @@ active turn fails instead of targeting newer work. The dashboard composer keeps 
 `agents.send` returns a `message_id`; pass it to `agents.wait` or `agents.result` to follow that exact message.
 Without a target, `agents.wait` follows the newest non-cancelled gateway message. Each wait is bounded to 60 seconds and can return
 `queued`, `starting`, or `running`. A generation marked `completed` has finished its turn; inspect its report to determine task completeness.
+A steer finishes on delivery and returns a receipt with the message and turn IDs. Wait on the original turn for the report.
+A queued follow-up that starts a new turn still owns the report for that turn.
 
 Reuse a stable UUID `request_id` when retrying a launch or send. Retries preserve the original receipt and delivery mode.
 Ambiguously accepted sends become `uncertain` and are not automatically repeated. A transport disconnect is not a reason to submit
@@ -167,9 +172,11 @@ a one-time refusal, Claudex declines the call. If Grok cancels its native prompt
 the same session without retrying the blocked action. The parent can see the latest refusal in `agents_status`, `tasks/get`, and
 the result.
 
-Grok edits with recorded patch data appear in Changes as they arrive, including edits to Git-ignored files. Git workspace
-comparison continues to capture changes made through shell tools. Inherited context includes static rules from enabled Claude
-plugins in the caller's workspace. Executable hooks follow the provider's own plugin and trust settings.
+Grok edits with recorded patch data appear in Changes as they arrive, including edits to Git-ignored files. Compact results show one
+row per file. Full detail retains the individual recorded edits. Git workspace comparison captures changes made through shell tools.
+Inherited context includes the static rules and namespaced skills of enabled Claude plugins. That includes Markdown read by a
+plugin's plain SessionStart file hook. Grok opens the listed skill files using its native file tool. Executable hooks follow the provider's
+own plugin and trust settings.
 
 Grok turns with a live ACP connection steer by default. Use `mode:"queue"` to wait or `agents_steer` to deliver an existing queued
 message to its exact active turn. Headless fallback and read-only Grok turns keep the queue behavior.

@@ -13,10 +13,10 @@ from .artifacts import Artifacts
 from .rpc import RpcError
 from .interfaces import tools
 from .context import capture, merge, render, report as report_context, report_request
-from .grok import DEFAULT_PERMISSION_MODE, GROK_PERMISSION_MODES, owns as is_grok
+from .grok import GROK_PERMISSION_MODES, configured_permission_mode, owns as is_grok
 from .inheritance import conversation_inputs
 from .launch_selection import child_selection, select_context, validate_selection
-from .delivery import resolve_send
+from .delivery import resolve_send, steer_receipt
 from .turns import Turns
 from .guide import SKILL_NAME, SKILL_URI, read_skill
 from .output import OBSERVATIONS, observation, validate_options
@@ -162,7 +162,7 @@ class Protocol:
             deadline = time.monotonic() + timeout
             message_id = params.get("message_id")
             if method == "agents.wait" and not message_id and not params.get("turn_id"):
-                latest = self.service.db.execute("SELECT id FROM messages WHERE session_id=? AND status!='cancelled' ORDER BY created_at DESC LIMIT 1", (session_id,)).fetchone()
+                latest = self.service.db.execute("SELECT id FROM messages WHERE session_id=? AND mode!='steer' AND status!='cancelled' ORDER BY created_at DESC LIMIT 1", (session_id,)).fetchone()
                 if latest:
                     message_id = latest[0]
             while True:
@@ -271,7 +271,7 @@ class Protocol:
         return {"thread_id": session_id, "status": session["status"], "active_turn_id": session.get("active_turn_id"), "name": agent["name"] if agent else session["title"], "parent_id": agent["parent_id"] if agent else None,
                 "cwd": session["cwd"], "model": session["model"], "flags": session.get("flags", []), "children": self.children(session_id), "messages": session.get("messages", []), "inherited_context": session.get("inherited_context"),
                 "can_send": session.get("can_send", False), "reason": session.get("reason"),
-                **({"permission_mode": session["permission_mode"]} if session.get("permission_mode") else {}),
+                **{key: session[key] for key in ("permission_mode", "next_permission_mode") if key in session},
                 **({"permission_notice": session["permission_notice"]} if session.get("permission_notice") else {}),
                 "provider": session.get("provider", "codex"), "can_steer": session.get("can_steer", True),
                 "effort": session.get("effort"), "next_turn_settings": session.get("next_turn_settings"),
@@ -296,6 +296,8 @@ class Protocol:
                 raise ValueError("Message does not belong to this agent")
             if message["status"] != "delivered":
                 return {"thread_id": session_id, "message_id": message_id, "status": "running" if message["status"] == "sending" else message["status"], "error": message["error"], "report": "", "children": self.children(session_id), "inherited_context": inheritance}
+            if delivered := steer_receipt(session_id, dict(message)):
+                return delivered
             turn_id = message["turn_id"]
         try:
             if turn_id:
@@ -435,7 +437,7 @@ class Protocol:
                 preferred_model = inherited_name
             permission_mode = None
             if provider == "grok":
-                permission_mode = body.get("permission_mode", parent_request.get("permission_mode", DEFAULT_PERMISSION_MODE))
+                permission_mode = body.get("permission_mode", configured_permission_mode(parent_request))
                 if permission_mode not in GROK_PERMISSION_MODES:
                     raise ValueError("Grok permission_mode must be dontAsk or auto")
                 for option in ("config", "approval-policy", "output_schema"):
@@ -474,6 +476,7 @@ class Protocol:
                           "effort": effort, "context": context, "inherit_context": inherit_context, "provider": provider,
                           **({"inherit": selection} if selection else {}),
                           **({"permission_mode": permission_mode} if permission_mode else {})}
+                stored.pop("next_permission_mode", None)
                 self.service.db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", (session_id, parent_id, name, depth, max_depth, max_children, sandbox, str(cwd), None, time.time(), json.dumps(stored)))
                 self.service.db.execute("INSERT OR IGNORE INTO managed VALUES (?)", (session_id,))
                 self.service.db.execute("UPDATE launch_requests SET session_id=? WHERE id=?", (session_id, request_id)); self.service.db.commit()

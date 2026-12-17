@@ -675,3 +675,77 @@ def test_inherit_rules_from_the_enabled_plugin_for_the_launch_workspace(tmp_path
     ]
     assert "instructions from plugin devops@publisher" in render(bundle, runtime="Grok")
     assert capture(project, home=home, selection={"plugins": False})["instructions"] == []
+
+
+def test_project_skills_can_link_to_shared_repository_from_checkout_and_worktree(tmp_path, symlink):
+    home, project, worktree = (tmp_path / name for name in ("home", "repo", "worktree"))
+    home.mkdir()
+    project.mkdir()
+    subprocess.run(["git", "-C", str(project), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "initial", "--allow-empty"], check=True)
+    subprocess.run(["git", "-C", str(project), "worktree", "add", "-qb", "test-link", str(worktree)], check=True)
+    skill = project / ".agents/skills/impeccable/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("name: impeccable\ndescription: Design review")
+    for checkout in (project, worktree):
+        link = checkout / ".claude/skills/impeccable"
+        link.parent.mkdir(parents=True)
+        symlink(link, skill.parent, directory=True)
+        context = capture(checkout, home=home)
+        assert [item["path"] for item in context["skills"] if item["name"] == "impeccable"] == [str(skill)]
+        assert not any("impeccable" in notice for notice in context["warnings"])
+
+
+def test_inherits_static_session_start_rule_and_namespaced_plugin_skill(tmp_path):
+    home, project, plugin = (tmp_path / name for name in ("home", "repo", "devops"))
+    plugins = home / ".claude/plugins"
+    plugins.mkdir(parents=True)
+    project.mkdir()
+    (home / ".claude/settings.json").write_text(json.dumps({"enabledPlugins": {"devops@publisher": True}}))
+    (plugins / "installed_plugins.json").write_text(json.dumps({"plugins": {"devops@publisher": [{"installPath": str(plugin)}]}}))
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / "guidance.md").write_text("# DevOps startup instructions")
+    skill = plugin / "skills/review/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("name: review\ndescription: Review pull requests")
+    hooks = {"SessionStart": [{"hooks": [
+        {"type": "command", "command": 'cat "${CLAUDE_PLUGIN_ROOT}/guidance.md"'},
+        {"type": "command", "command": 'cat "${CLAUDE_PLUGIN_ROOT}/../outside.md"'},
+        {"type": "command", "command": 'cat "${CLAUDE_PLUGIN_ROOT}/guidance.md" && touch should-not-exist'},
+    ]}]}
+    (plugin / ".claude-plugin/marketplace.json").write_text(json.dumps({"plugins": [{"name": "devops", "hooks": hooks}]}))
+    context = capture(project, home=home)
+    content = render(context, runtime="Grok")
+    assert content.count("# DevOps startup instructions") == 1
+    assert "/devops:review" in content and str(skill) in content
+    assert not (project / "should-not-exist").exists()
+    assert all("outside.md" not in item["source"] for item in context["instructions"])
+    filtered = capture(project, home=home, selection={"plugins": False})
+    assert "# DevOps startup instructions" not in render(filtered, runtime="Grok")
+    assert "/devops:review" not in render(filtered, runtime="Grok")
+
+
+@pytest.mark.parametrize("within_repository", [True, False])
+def test_windows_project_skill_symbolic_link_checks_resolved_root(tmp_path, symlink, monkeypatch, within_repository):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from codex_sessions import context as context_module
+
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    link = repo / ".claude/skills/review"
+    link.parent.mkdir(parents=True)
+    parent = repo if within_repository else tmp_path / "outside"
+    target = parent / "local-tools/review"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("name: review\ndescription: Local review")
+    symlink(link, target, directory=True)
+    original = Path.lstat
+    monkeypatch.setattr(context_module, "sys", SimpleNamespace(platform="win32"), raising=False)
+    monkeypatch.setattr(Path, "lstat", lambda path, *args, **kwargs:
+                        SimpleNamespace(st_file_attributes=0x400, st_reparse_tag=0xA000000C)
+                        if path == link else original(path, *args, **kwargs))
+
+    skills = capture(repo, home=home)["skills"]
+    assert bool(skills) == within_repository

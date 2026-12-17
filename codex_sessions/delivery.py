@@ -2,6 +2,13 @@
 import uuid
 
 
+def steer_receipt(thread_id, message):
+    if message.get("mode") == "steer" and message["status"] == "delivered" and message.get("turn_id"):
+        return {"thread_id": thread_id, "message_id": message["id"], "turn_id": message["turn_id"],
+                "mode": "steer", "status": "delivered"}
+    return None
+
+
 def resolve_send(params, state):
     result = dict(params)
     mode = result.get('mode')
