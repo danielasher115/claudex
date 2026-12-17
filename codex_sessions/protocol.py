@@ -13,7 +13,7 @@ from .artifacts import Artifacts
 from .rpc import RpcError
 from .interfaces import tools
 from .context import capture, merge, render, report as report_context, report_request
-from .grok import owns as is_grok
+from .grok import DEFAULT_PERMISSION_MODE, GROK_PERMISSION_MODES, owns as is_grok
 from .inheritance import conversation_inputs
 from .launch_selection import child_selection, select_context, validate_selection
 from .delivery import resolve_send
@@ -271,6 +271,7 @@ class Protocol:
         return {"thread_id": session_id, "status": session["status"], "active_turn_id": session.get("active_turn_id"), "name": agent["name"] if agent else session["title"], "parent_id": agent["parent_id"] if agent else None,
                 "cwd": session["cwd"], "model": session["model"], "flags": session.get("flags", []), "children": self.children(session_id), "messages": session.get("messages", []), "inherited_context": session.get("inherited_context"),
                 "can_send": session.get("can_send", False), "reason": session.get("reason"),
+                **({"permission_mode": session["permission_mode"]} if session.get("permission_mode") else {}),
                 "provider": session.get("provider", "codex"), "can_steer": session.get("can_steer", True),
                 "effort": session.get("effort"), "next_turn_settings": session.get("next_turn_settings"),
                 "active_root_turn_id": session.get("active_root_turn_id"), "cancellation_requested": session.get("cancellation_requested", False),
@@ -339,6 +340,7 @@ class Protocol:
         except (ValueError, TypeError):
             structured = None
         return {"thread_id": session_id, "turn_id": turn["id"], "root_turn_id": root_turn_id, "status": "running" if turn.get("status") == "inProgress" else turn.get("status"), "report": report, "structured_result": structured,
+                **({"permission_block": turn["permissionBlock"]} if turn.get("permissionBlock") else {}),
                 "started_at": turn.get("startedAt"), "completed_at": turn.get("completedAt"), "error": turn.get("error"), "changed_files": changed_files, "workspace_changes": workspace_changes, "commands": commands, "attachments": artifacts, "children": self.children(session_id), "inherited_context": inheritance}
 
     async def launch(self, body):
@@ -429,7 +431,11 @@ class Protocol:
             inherited_name = inherited_model.split("[", 1)[0] if isinstance(inherited_model, str) else ""
             if provider == "codex" and not preferred_model and (inherited_name in ("sonnet", "opus", "haiku", "fable") or re.search(r"(?:^|[.:])claude-(sonnet|opus|haiku|fable)-", inherited_name)):
                 preferred_model = inherited_name
+            permission_mode = None
             if provider == "grok":
+                permission_mode = body.get("permission_mode", parent_request.get("permission_mode", DEFAULT_PERMISSION_MODE))
+                if permission_mode not in GROK_PERMISSION_MODES:
+                    raise ValueError("Grok permission_mode must be dontAsk or auto")
                 for option in ("config", "approval-policy", "output_schema"):
                     if body.get(option) is not None:
                         raise ValueError(f"{option} is a Codex launch option. Grok uses its native permissions and settings.")
@@ -441,6 +447,8 @@ class Protocol:
                         context.setdefault("warnings", []).append(f"Claude effort {inherited_effort} uses the Grok CLI default; pass a supported Grok effort for an override.")
                 model_info = {"efforts": []}
             else:
+                if "permission_mode" in body:
+                    raise ValueError("permission_mode selects Grok approvals. Codex uses approval-policy.")
                 model, effort, model_info = await self.codex_launch_model(preferred_model, body, parent_request, context)
             params = {"cwd": str(cwd), "sandbox": sandbox, "experimentalRawEvents": False, "model": model}
             for source, target in [("approval-policy", "approvalPolicy"), ("developer-instructions", "developerInstructions"), ("base-instructions", "baseInstructions")]:
@@ -462,7 +470,8 @@ class Protocol:
                 name = str(body.get("name") or prompt.splitlines()[0])[:180]
                 stored = {**parent_request, **body, "attachments": ids, "model": model, "requested_model": requested_model,
                           "effort": effort, "context": context, "inherit_context": inherit_context, "provider": provider,
-                          **({"inherit": selection} if selection else {})}
+                          **({"inherit": selection} if selection else {}),
+                          **({"permission_mode": permission_mode} if permission_mode else {})}
                 self.service.db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", (session_id, parent_id, name, depth, max_depth, max_children, sandbox, str(cwd), None, time.time(), json.dumps(stored)))
                 self.service.db.execute("INSERT OR IGNORE INTO managed VALUES (?)", (session_id,))
                 self.service.db.execute("UPDATE launch_requests SET session_id=? WHERE id=?", (session_id, request_id)); self.service.db.commit()

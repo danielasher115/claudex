@@ -22,6 +22,7 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
   const [preferredProvider, setProvider] = usePreference<"codex" | "grok">("launch-provider", "codex", ["codex", "grok"]);
   const provider = parent ? parent.provider ?? "codex" : preferredProvider;
   const grok = provider === "grok";
+  const [grokPermissionMode, setGrokPermissionMode] = useState("");
   const [grokModel, setGrokModel] = usePreference<string>("launch-grok-model", "");
   const [grokEffort, setGrokEffort] = usePreference<string>("launch-grok-effort", "");
   const [chosenModel, setModel] = usePreference<string>("launch-model", "");
@@ -43,7 +44,7 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
   const start = async () => {
     setBusy(true); setError("");
     try {
-      const payload = { prompt, name: name || undefined, cwd, provider, model: grok ? grokModel.trim() || "grok" : model || undefined, effort: grok ? grokEffort || undefined : effort, sandbox, parent_id: parent?.id, attachments: attachments.files.map(a => a.id), inherit_context: inheritContext, session_summary: sessionSummary || undefined };
+      const payload = { prompt, name: name || undefined, cwd, provider, permission_mode: grok ? grokPermissionMode || undefined : undefined, model: grok ? grokModel.trim() || "grok" : model || undefined, effort: grok ? grokEffort || undefined : effort, sandbox, parent_id: parent?.id, attachments: attachments.files.map(a => a.id), inherit_context: inheritContext, session_summary: sessionSummary || undefined };
       const fingerprint = JSON.stringify(payload);
       if (pending.current?.fingerprint !== fingerprint) { pending.current = { fingerprint, id: crypto.randomUUID() }; localStorage.setItem("launch-request", JSON.stringify(pending.current)); }
       const result = await api<{ thread_id: string; status: string }>("/api/agents", { ...payload, request_id: pending.current!.id });
@@ -70,6 +71,13 @@ export function Launch({ parent, close, launched }: { parent?: Session; close: (
     </> : <><div className="grid grid-cols-2 gap-3"><div className="text-xs font-medium"><div className="mb-2">Model</div><Select label="Model" value={model} onChange={setModel} className="w-full !py-2" disabled={!catalog?.models.length} options={catalog?.models.map(m => ({ value: m.id, label: `${m.name}${m.is_default ? " (default)" : ""}` })) ?? [{ value: "", label: "Loading models..." }]} /></div><div className="text-xs font-medium"><div className="mb-2">Reasoning effort</div><Select label="Reasoning effort" value={effort} onChange={setEffort} className="w-full !py-2" options={(modelInfo?.efforts ?? ["high"]).map(e => ({ value: e, label: e }))} /></div></div>
     {modelInfo && <p className="-mt-1 text-[11px] text-faint">{modelInfo.claude_comparison} · Approximate task role</p>}{modelError && <p className="text-xs text-removed-ink">{modelError}</p>}</>}
     <div className="text-xs font-medium"><div className="mb-2">Sandbox</div><Select label="Sandbox" value={sandbox} onChange={setSandbox} className="w-full !py-2" options={[{ value: "read-only", label: "Read only" }, { value: "workspace-write", label: "Workspace write" }, ...(!parent ? [{ value: "danger-full-access", label: "Full access" }] : [])]} /></div>
+    {grok && <div className="text-xs font-medium">
+      <div className="mb-2">Tool approvals</div>
+      <Select label="Grok tool approvals" value={grokPermissionMode} onChange={setGrokPermissionMode} className="w-full !py-2"
+        options={[{ value: "", label: parent ? "Inherit parent mode" : "Default · allowlisted tools" },
+          { value: "dontAsk", label: "Allowlisted tools" }, { value: "auto", label: "Auto Review" }]} />
+      {grokPermissionMode === "auto" && <p className="mt-1.5 text-[11px] text-faint">Grok reviews shell and MCP calls under the selected sandbox and configured policies.</p>}
+    </div>}
     <div className="rounded-lg border border-dashed border-line p-3" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void attachments.upload(e.dataTransfer.files); }}><div className="flex items-center gap-2 text-xs text-muted"><Paperclip className="size-3.5" /><span className="flex-1">Documents, images, code or transcript summaries</span><AttachmentPicker attachments={attachments} /></div><AttachmentList files={attachments.files} remove={id => attachments.setFiles(current => current.filter(a => a.id !== id))} /><AttachmentFeedback attachments={attachments} /></div>
     <p className="text-[11px] leading-relaxed text-faint">Every file is prepared before launch. The agent gets native delegation tools, inherited attachment context and parent/child tracking.</p>
     <label className="flex items-start gap-2 text-xs text-muted"><input className="mt-0.5 accent-ink" type="checkbox" checked={inheritContext} onChange={e => setInheritContext(e.target.checked)} /><span>Inherit instructions, skills, saved memory and compatible settings<span className="mt-1 block text-[10px] text-faint">Children inherit the same bundle. Claude-only hooks and permissions are reported rather than silently translated.</span></span></label>

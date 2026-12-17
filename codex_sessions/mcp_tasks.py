@@ -73,6 +73,8 @@ class Tasks:
             result["result"] = tool_result(value, status in ("failed", "cancelled"))
         if status == "failed":
             error = data.get("error") if data else None
+            if isinstance(error, dict):
+                error = error.get("message")
             result["error"] = {"code": -32000, "message": str(error or message)}
         return result
 
@@ -135,8 +137,9 @@ class Tasks:
                                receipt=receipt, inheritance=inheritance)
         status = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}.get(source_status)
         if not status:
-            raise ValueError(f"Unknown Codex turn status: {source_status}")
-        return self.format(task_id, status, f"{runtime} turn {source_status}", turn_id=turn_id, data=result,
+            raise ValueError(f"Unknown {runtime} turn status: {source_status}")
+        message = (result.get("permission_block") or {}).get("message") or f"{runtime} turn {source_status}"
+        return self.format(task_id, status, message, turn_id=turn_id, data=result,
                            receipt=receipt, inheritance=inheritance)
 
     async def cancel(self, task_id):

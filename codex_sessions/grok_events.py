@@ -1,5 +1,6 @@
 """Project Grok's Messages stream into the dashboard conversation item format."""
 import json
+import re
 
 from .context_usage import snapshot
 
@@ -12,8 +13,27 @@ def tool_text(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(part["text"] for part in value if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
+        return "\n".join(part["text"] for part in value if isinstance(part, dict) and part.get("type") in ("text", "inputText") and isinstance(part.get("text"), str))
     return json.dumps(value, ensure_ascii=False)
+
+
+def blocked_permission(item):
+    if item.get("status") != "failed":
+        return None
+    native = item.get("result") or item.get("contentItems") or item.get("aggregatedOutput")
+    if isinstance(native, dict):
+        native = native.get("content")
+    text = tool_text(native)[:2048].lower()
+    if not (re.search(r"\b(?:headless|non[- ]interactive)\b", text)
+            and re.search(r"\b(?:approval|approve|permission)\b", text)):
+        return None
+    tool = item.get("tool")
+    tool = tool if isinstance(tool, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", tool) else "tool call"
+    return {
+        "tool": tool,
+        "state": "turn_ended",
+        "message": f"Grok ended the turn because {tool} required approval in its background session.",
+    }
 
 
 def prompt_usage(message, window=None):

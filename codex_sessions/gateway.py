@@ -29,7 +29,7 @@ from .changes import Changes
 from .background_shells import BackgroundShells
 from .account_usage import AccountUsage, GrokAccountUsage
 from . import agent_hierarchy
-from .grok import Grok, owns as is_grok
+from .grok import DEFAULT_PERMISSION_MODE, Grok, owns as is_grok
 
 SOURCES = ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]
 
@@ -276,6 +276,8 @@ class Gateway:
         agent = self.protocol.agent(session_id)
         if agent:
             request = json.loads(agent["request_json"])
+            if is_grok(session_id):
+                session["permission_mode"] = request.get("permission_mode", DEFAULT_PERMISSION_MODE)
             session["inherited_context"] = context_report(request)
             if not session["model"]:
                 session["model"] = request.get("model") or ""

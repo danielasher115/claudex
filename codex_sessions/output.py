@@ -6,7 +6,7 @@ SELECTABLE_FIELDS = frozenset({
     "inherited_context", "can_send", "reason", "active_root_turn_id", "cancellation_requested", "cancellation_error",
     "attachment_mode", "gateway_managed", "launch_turn_id", "task_handles", "dashboard_url", "guidance", "turn_id",
     "root_turn_id", "message_id", "error", "report", "structured_result", "started_at", "completed_at", "changed_files",
-    "workspace_changes", "commands", "attachments", "provider", "can_steer",
+    "workspace_changes", "commands", "attachments", "provider", "can_steer", "permission_mode", "permission_block",
 })
 HANDLES = frozenset({
     "thread_id", "status", "error", "turn_id", "root_turn_id", "message_id", "active_turn_id", "active_root_turn_id",

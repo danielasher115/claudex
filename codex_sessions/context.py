@@ -120,6 +120,24 @@ def merge_settings(base, extra):
     return combined
 
 
+
+def installed_plugin_path(versions, workspace_roots):
+    if not isinstance(versions, list):
+        return None
+    candidates = []
+    for index, version in enumerate(versions):
+        if not isinstance(version, dict) or not isinstance(version.get("installPath"), str):
+            continue
+        scope = version.get("scope", "user")
+        priority = {"local": 2, "project": 1}.get(scope, 0)
+        if priority:
+            project = version.get("projectPath")
+            if not isinstance(project, str) or local_path(project).resolve() not in workspace_roots:
+                continue
+        candidates.append((priority, index, version["installPath"]))
+    return max(candidates)[2] if candidates else None
+
+
 def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None):
     explicit_home = home is not None
     cwd, home = local_path(cwd).resolve(), local_path(home or Path.home()).resolve()
@@ -350,17 +368,23 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
         try:
             installed = json.loads(text).get("plugins", {}) if text is not None else {}
             enabled = result["settings"].get("enabledPlugins", {})
+            workspace_roots = {cwd, project_root, shared_root}
             for name, versions in installed.items():
-                if enabled.get(name) and versions:
-                    path = versions[-1].get("installPath")
-                    if path:
-                        root = preflight(path)
-                        if root is not None:
-                            root /= "skills"
-                            skill_roots.append((root, [root]))
-                            plugin_roots[root.resolve()] = name
+                if not enabled.get(name):
+                    continue
+                path = installed_plugin_path(versions, workspace_roots)
+                root = preflight(path) if path else None
+                if root is None:
+                    continue
+                start = len(result["instructions"])
+                add_rules(root / "rules", cwd)
+                for item in result["instructions"][start:]:
+                    item["plugin"] = name
+                skills = root / "skills"
+                skill_roots.append((skills, [skills]))
+                plugin_roots[skills.resolve()] = name
         except (OSError, ValueError, TypeError):
-            result["warnings"].append("The enabled-plugin skill inventory could not be read")
+            result["warnings"].append("The enabled-plugin context could not be read")
     skill_paths = set()
     for root, scopes in skill_roots:
         root = preflight(root)
@@ -421,7 +445,8 @@ def render(context, runtime="Codex"):
         for item in context.get(field, []):
             condition = item.get("condition")
             scope = f"Apply only when working with files matching this rule's paths frontmatter, relative to {condition['base']}.\n" if condition else ""
-            sections.append(f"{field}: {item['source']}\n{scope}{item['text']}")
+            owner = f" from plugin {item['plugin']}" if item.get("plugin") else ""
+            sections.append(f"{field}{owner}: {item['source']}\n{scope}{item['text']}")
     if context.get("session_summary"):
         sections.append("Caller-provided current-session summary:\n" + context["session_summary"])
     if context.get("skills"):

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from collections import OrderedDict
 
 from .rpc import RpcError
-from .grok import owns as is_grok
+from .grok import DEFAULT_PERMISSION_MODE, owns as is_grok
 from .context import report as context_report, report_request
 
 CONFIG_FIELDS = {
@@ -222,7 +222,8 @@ class SessionDetails:
         native = service.grok.inventory(session_id)
         row = {'title': run['title'], 'cwd': run['cwd'], 'source': 'grok', 'model_provider': 'grok', 'sandbox_policy': run['sandbox']}
         recorded, cwd, warnings = await asyncio.to_thread(self.recorded, session_id, row, agent, {'model': run['model']}, 'Grok CLI stream')
-        recorded['settings']['approval_policy'] = 'dontAsk'
+        mode = json.loads(agent['request_json']).get('permission_mode', DEFAULT_PERMISSION_MODE)
+        recorded['settings']['approval_policy'] = mode
         if effort := run.get('effort') or await service.grok.effort_for(session_id, run['model']):
             recorded['settings']['effort'] = effort
         if usage := await service.grok.usage_for(session_id):
@@ -232,7 +233,7 @@ class SessionDetails:
             current[name] = {'status': 'unavailable', 'source': 'Grok CLI', 'message': 'Grok did not report this inventory.'}
         if 'config' in SECTIONS[section]:
             current['config'] = {'status': 'available', 'source': 'Grok CLI launch',
-                                 'settings': {'model_provider': 'grok', 'approval_policy': 'dontAsk',
+                                 'settings': {'model_provider': 'grok', 'approval_policy': mode,
                                               'sandbox_mode': run['sandbox'], 'model': run['model']},
                                  'tools': [clean(name) for name in native.get('tools', []) if isinstance(name, str)]}
         if 'skills' in SECTIONS[section] and 'skills' in native:

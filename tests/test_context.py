@@ -649,3 +649,29 @@ def test_untrusted_external_context_paths_are_rejected_before_metadata(tmp_path,
         monkeypatch.setattr(Path, name, guarded)
     context = capture(project, home=home)
     assert any("outside allowed context roots" in warning for warning in context["warnings"])
+
+
+def test_inherit_rules_from_the_enabled_plugin_for_the_launch_workspace(tmp_path):
+    home, project, other = (tmp_path / name for name in ("home", "project", "other"))
+    plugin_states = home / ".claude/plugins"
+    settings = project / ".claude"
+    plugin_states.mkdir(parents=True)
+    settings.mkdir(parents=True)
+    other.mkdir()
+    global_plugin, project_plugin, wrong_plugin = (tmp_path / name for name in ("global", "project-plugin", "wrong"))
+    for plugin, text in ((global_plugin, "Global review rules"), (project_plugin, "# Project review rules"),
+                         (wrong_plugin, "Unrelated workspace rule")):
+        (plugin / "rules").mkdir(parents=True)
+        (plugin / "rules/review.md").write_text(text)
+    (settings / "settings.json").write_text(json.dumps({"enabledPlugins": {"devops@publisher": True}}))
+    (plugin_states / "installed_plugins.json").write_text(json.dumps({"plugins": {"devops@publisher": [
+        {"scope": "user", "installPath": str(global_plugin)},
+        {"scope": "project", "projectPath": str(project), "installPath": str(project_plugin)},
+        {"scope": "project", "projectPath": str(other), "installPath": str(wrong_plugin)},
+    ]}}))
+    bundle = capture(project, home=home)
+    assert [(item["plugin"], item["text"]) for item in bundle["instructions"]] == [
+        ("devops@publisher", "# Project review rules"),
+    ]
+    assert "instructions from plugin devops@publisher" in render(bundle, runtime="Grok")
+    assert capture(project, home=home, selection={"plugins": False})["instructions"] == []

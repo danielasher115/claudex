@@ -32,10 +32,12 @@ test("launches Grok through the dashboard with a native model and effort", async
   fireEvent.change(screen.getByRole("textbox", { name: "Grok model" }), { target: { value: "grok-example" } });
   fireEvent.click(screen.getByRole("combobox", { name: "Grok reasoning effort" }));
   fireEvent.click(screen.getByRole("option", { name: "low" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Grok tool approvals" }));
+  fireEvent.click(screen.getByRole("option", { name: "Auto Review" }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Launch agent" })));
   expect(launched).toHaveBeenCalledWith("grok:example");
   const post = request.mock.calls.find(([path]) => path === "/api/agents")?.[1];
   expect(JSON.parse(String(post?.body))).toMatchObject({
-    provider: "grok", model: "grok-example", effort: "low", inherit_context: true, cwd: "/workspace", prompt: "Review the request form",
+    provider: "grok", model: "grok-example", effort: "low", permission_mode: "auto", inherit_context: true, cwd: "/workspace", prompt: "Review the request form",
   });
 });

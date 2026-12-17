@@ -15,7 +15,8 @@ from functools import lru_cache
 
 from .context_usage import snapshot
 
-from .grok_events import GrokEvents
+from .grok_changes import project_edit
+from .grok_events import GrokEvents, blocked_permission
 from .launch_selection import selected
 from .platform import detached_process_options, quiet_process_options
 from .rpc import RpcError
@@ -24,6 +25,8 @@ PREFIX = "grok:"
 SANDBOXES = {"read-only": "read-only", "workspace-write": "workspace", "danger-full-access": "off"}
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}\Z")
+DEFAULT_PERMISSION_MODE = "dontAsk"
+GROK_PERMISSION_MODES = (DEFAULT_PERMISSION_MODE, "auto")
 BRIDGE_NAMES = ("claudex", "codex-session", "codex-sessions", "codex-mcp", "codex")
 
 
@@ -277,12 +280,29 @@ class Grok:
         ))
         return rows[:limit], str(rows[limit - 1]["rowid"]) if len(rows) > limit else None
 
+    def transcript_items(self, session_id, payloads):
+        workspace = self.db.execute("""
+            SELECT cwd FROM agents WHERE session_id=COALESCE(
+                (SELECT root_id FROM grok_subagents WHERE id=?), ?)
+        """, (session_id, session_id)).fetchone()
+        cwd = workspace[0] if workspace else None
+        return [project_edit(json.loads(payload), cwd) for payload in payloads]
+
     def turn(self, row, full):
         result = {"id": row["id"], "status": row["status"], "startedAt": row["started_at"],
                   "completedAt": row["completed_at"], "error": {"message": row["error"]} if row["error"] else None}
         if full:
-            result["items"] = [json.loads(value[0]) for value in self.db.execute(
-                "SELECT payload FROM grok_items WHERE turn_id=? ORDER BY rowid", (row["id"],))]
+            rows = self.db.execute("SELECT payload FROM grok_items WHERE turn_id=? ORDER BY rowid", (row["id"],))
+            result["items"] = self.transcript_items(row["session_id"], (value[0] for value in rows))
+        if row["status"] == "failed":
+            failed = self.db.execute("""
+                SELECT payload FROM grok_items WHERE turn_id=? AND json_extract(payload, '$.status')='failed'
+                ORDER BY rowid DESC LIMIT 32
+            """, (row["id"],))
+            block = next((detail for value in failed if (detail := blocked_permission(json.loads(value[0])))), None)
+            if block:
+                result["permissionBlock"] = block
+                result["error"] = {"message": block["message"]}
         return result
 
     async def call(self, method, params):
@@ -308,7 +328,8 @@ class Grok:
             return {"data": [self.turn(row, params.get("itemsView") == "full") for row in rows], "nextCursor": cursor}
         if method == "thread/items/list":
             rows, cursor = self.page("grok_items", params)
-            return {"data": [{"turnId": row["turn_id"], "item": json.loads(row["payload"])} for row in rows], "nextCursor": cursor}
+            items = self.transcript_items(session_id, (row["payload"] for row in rows))
+            return {"data": [{"turnId": row["turn_id"], "item": item} for row, item in zip(rows, items)], "nextCursor": cursor}
         raise RpcError("This operation is unavailable through the Grok CLI.", -32601)
 
     async def start(self, session_id, inputs, *, model=None, effort=None):
@@ -327,7 +348,7 @@ class Grok:
         sandbox = SANDBOXES[agent["sandbox"]]
         args = ["--cwd", agent["cwd"], "--resume" if row["initialized"] else "--session-id", row["native_id"],
                 "--output-format", "streaming-messages-json", "--include-partial-messages",
-                "--permission-mode", "dontAsk", "--sandbox", sandbox]
+                "--permission-mode", request.get("permission_mode", DEFAULT_PERMISSION_MODE), "--sandbox", sandbox]
         if sandbox == "workspace":
             args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
         selection = request.get("inherit") or {}

@@ -63,7 +63,13 @@ Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging
 
 For implementation work, set `sandbox: "workspace-write"` and set `cwd` to the intended worktree. Claudex grants Grok's native
 file tools permission to edit and write inside that directory on launch and resume. Grok still applies its deny rules, approval
-rules, and hooks. Shell commands and MCP calls use the runtime's existing policies.
+rules, and hooks. Use `permission_mode:"auto"` when the user requests Grok Auto Review for shell commands or configured MCP tools
+such as Playwright. Use `sandbox:"workspace-write"` for a worktree that needs those tools. Auto Review follows Grok policy and can
+deny a call. For AWS CLI and other programs, run within the existing task scope and use the installed runtime's credentials and rules.
+
+When a headless Grok turn ends because a tool required interactive approval, the result includes `permission_block` with the
+tool name. Report that action to the caller and use the same session for a follow-up once the user has decided how to proceed.
+If permitted inputs or an alternative tool are available, include them in the follow-up. The original turn has ended.
 
 ## Select a partial handoff
 
@@ -76,7 +82,7 @@ Use `conversation: false` to skip the caller transcript snapshot. The task promp
 ```
 
 `instructions`, `memories`, `skills` and `plugins` select the caller material Claudex passes. Codex also applies skill and plugin
-restrictions to its native inventory when requested. Grok suppresses its Claude skill and instruction autodiscovery for restricted
+restrictions to its native inventory when requested. Claudex carries static rules from enabled Claude plugins, including their project-scoped install. Runtime hooks still use native plugin enablement and trust. Grok suppresses its Claude skill and instruction autodiscovery for restricted
 categories and retains its own native skill and plugin configuration. MCP selection restricts configured Codex servers and Grok MCP
 tool access. A read-only Grok worker keeps its local read and search boundary. Use the dashboard details to verify actual connections.
 

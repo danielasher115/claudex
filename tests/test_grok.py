@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import subprocess
 import sys
 import uuid
@@ -23,8 +24,8 @@ from pathlib import Path
 
 args = sys.argv[1:]
 cwd = Path(args[args.index("--cwd") + 1])
-assert args[args.index("--permission-mode") + 1] == "dontAsk"
 sandbox = args[args.index("--sandbox") + 1]
+assert args[args.index("--permission-mode") + 1] == ("auto" if sandbox == "workspace" else "dontAsk")
 allows = {args[index + 1] for index, arg in enumerate(args) if arg == "--allow"}
 assert allows == ({"Edit(./**)", "Write(./**)"} if sandbox == "workspace" else set())
 assert "MCPTool(claudex__*)" in args
@@ -69,6 +70,18 @@ else:
     emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "delegate-1", "content": "Subagent report"}]})
     emit("assistant", message={"stop_reason": "end_turn", "content": [{"type": "text", "text": marker}]})
     (cwd / "example.txt").write_text("updated by a Grok tool")
+    ignored = cwd / "local" / "notes.md"
+    ignored.parent.mkdir()
+    ignored.write_text("recorded native edit")
+    emit("assistant", message={"stop_reason": "tool_use", "content": [
+        {"type": "tool_use", "id": "write-ignored", "name": "write",
+         "input": {"file_path": str(ignored), "content": "recorded native edit"}},
+    ]})
+    emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "write-ignored",
+         "content": json.dumps({"type": "SearchReplace", "EditsApplied": {
+            "absolute_path": str(ignored), "new_string": "recorded native edit",
+            "tool_output_for_prompt_concise": f"The file {ignored} has been created.",
+         }})}]})
     state.write_text(marker)
     emit("result", subtype="success", result=marker,
          usage={"input_tokens": 10, "cache_read_input_tokens": 20, "output_tokens": 5})
@@ -87,7 +100,8 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
     (workspace / "example.txt").write_text("native marker", encoding="utf-8")
     Image.new("RGB", (4, 4)).save(workspace / "shot.png")
     (workspace / "image.b64").write_bytes(base64.b64encode((workspace / "shot.png").read_bytes()))
-    for args in (("init", "-q"), ("add", "example.txt"), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Initial")):
+    (workspace / ".gitignore").write_text("local/\n", encoding="utf-8")
+    for args in (("init", "-q"), ("add", "example.txt", ".gitignore"), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Initial")):
         subprocess.run(["git", "-C", str(workspace), *args], check=True, capture_output=True, **quiet_process_options())
     monkeypatch.setattr(Grok, "executable", staticmethod(lambda: sys.executable))
     real_spawn = asyncio.create_subprocess_exec
@@ -128,6 +142,7 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             launch = await call("agents_launch", {
                 "provider": "grok", "prompt": "Read the fixture", "cwd": str(workspace),
                 "sandbox": sandbox, "session_summary": "Keep the changes small",
+                **({"permission_mode": "auto"} if sandbox == "workspace-write" else {}),
                 "context": {"provider": "claude",
                             "instructions": [{"source": "CLAUDE.md", "text": "Project rule: protect the domain boundary"}],
                             "memories": [{"source": "MEMORY.md", "text": "Remember the tests use a fixture"}],
@@ -171,11 +186,26 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             result = await request("tasks/get", {"taskId": task_id})
             assert result["result"]["structuredContent"]["report"] == "native marker"
             assert result["_meta"]["codexSessions"]["inheritedContext"] == launch_meta["inheritedContext"]
+            blocked_turn = str(uuid.uuid4())
+            gateway.db.execute("INSERT INTO grok_turns VALUES (?, ?, ?, ?, 'failed', ?)",
+                               (blocked_turn, session_id, 1, 2, "Generic execution error"))
+            blocked = {"id": "blocked", "type": "dynamicToolCall", "status": "failed", "tool": "web_fetch",
+                       "contentItems": [{"type": "inputText", "text": "This non-interactive session cannot ask you to approve this action."}]}
+            gateway.db.execute("INSERT INTO grok_items VALUES (?, ?, ?, ?)", (session_id, blocked_turn, blocked["id"], json.dumps(blocked)))
+            gateway.db.commit()
+            task = await request("tasks/get", {"taskId": f"c1:r:{session_id}:{blocked_turn}:1000"})
+            assert task["status"] == "failed" and "web_fetch required approval" in task["statusMessage"]
+            reason = task["result"]["structuredContent"]["permission_block"]
+            assert (reason["tool"], reason["state"]) == ("web_fetch", "turn_ended")
             history = await gateway.page(session_id, compact=True)
             assert len([item for item in history["items"] if item.get("text") == "Reading the fixture"]) == 1
             tool = next(item for item in history["items"] if item.get("tool") == "read_file")
             assert tool["status"] == "completed" and tool["contentItems"][0]["text"] == "native marker"
             assert any("+updated by a Grok tool" in (item.get("workspace_diff") or "") for item in history["items"])
+            assert all("local/notes.md" not in (item.get("workspace_diff") or "") for item in history["items"])
+            assert any(item.get("type") == "fileChange" and item["changes"][0]["path"] == "local/notes.md"
+                       for item in source_items(history["items"]))
+            assert first["changed_files"] == [{"path": "local/notes.md", "kind": {"type": "add"}, "diff_available": True}]
             child_id = next(item["agentThreadId"] for item in history["items"] if item["type"] == "subAgentActivity")
             assert gateway.grok.lineage()[child_id]["native_parent_id"] == session_id
             child = await gateway.session(child_id)
@@ -188,6 +218,7 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             details = await gateway.details.get(session_id)
             assert details["current"]["mcp"]["items"][0]["name"] == "workspace_docs"
             assert details["recorded"]["settings"]["model_provider"] == "grok"
+            assert details["recorded"]["settings"]["approval_policy"] == ("auto" if sandbox == "workspace-write" else "dontAsk")
         finally:
             await gateway.grok.close()
             await gateway.changes.close()

@@ -160,7 +160,15 @@ selected filter. Keep the filter when loading another page; restart discovery if
 
 Grok implementation tasks use `sandbox: "workspace-write"` and the exact worktree as `cwd`. Claudex passes a
 working-directory-scoped file edit and write grant to the native CLI for each turn. Grok still applies its deny and approval
-rules and hooks. Shell commands and MCP calls retain the runtime's existing permissions.
+rules and hooks. To use the native Auto Review policy for shell commands and configured MCP servers, request `permission_mode: "auto"`.
+Without that option, Grok uses the allowlisted-tools mode. When the CLI ends a turn for lack of interactive approval, the caller's
+MCP task result includes `permission_block` with the tool and the terminal state.
+
+Grok edits with recorded patch data appear in Changes as they arrive, including edits to Git-ignored files. Git workspace
+comparison continues to capture changes made through shell tools. Inherited context includes static rules from enabled Claude
+plugins in the caller's workspace. Executable hooks follow the provider's own plugin and trust settings.
+
+The headless Grok adapter queues follow-ups after the current turn. The Grok Build TUI and SDK can steer the live turns they own.
 
 Use `account_usage` to read Codex and Grok quota snapshots together or with `provider` set to one runtime. The response includes the
 current usage windows, reset times, and the Codex earned reset count. Spending a reset is a separate dashboard action.
