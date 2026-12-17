@@ -66,8 +66,9 @@ Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging
 For implementation work, set `sandbox: "workspace-write"` and set `cwd` to the intended worktree. Claudex grants Grok's native
 file tools permission to edit and write inside that directory on launch and resume. Grok still applies its deny rules, approval
 rules, and hooks. Use `permission_mode:"auto"` when the user requests Grok Auto Review for shell commands or configured MCP tools
-such as Playwright. Use `sandbox:"workspace-write"` for a worktree that needs those tools. Auto Review follows Grok policy and can
-deny a call. For AWS CLI and other programs, run within the existing task scope and use the installed runtime's credentials and rules.
+such as a browser. Use `sandbox:"workspace-write"` for a worktree that needs those tools. For browser work, have Grok discover the
+configured browser MCP with its native tool search and use the browser's navigation, snapshot, interaction, or screenshot tools.
+Auto Review follows Grok policy and can deny a call. For AWS CLI and other programs, use the installed runtime's credentials and rules.
 
 When a live Grok turn requests approval, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
 `agents_status` for the refusal. When the refusal cancels the native prompt, Claudex tries one continuation in the same saved

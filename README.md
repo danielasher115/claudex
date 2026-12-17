@@ -40,7 +40,7 @@ Install from GitHub with [pipx](https://pipx.pypa.io/stable/installation/):
 pipx install git+https://github.com/danielasher115/claudex.git
 ```
 
-There is no PyPI release to install. The repository includes the built dashboard, so Node.js is only needed for UI development.
+There is no PyPI release to install. The repository includes the built dashboard. Node.js is optional for UI development and Node-based MCP servers.
 
 ### Optional Grok runtime
 
@@ -51,6 +51,22 @@ permissions, and integrations. Set `CLAUDEX_GROK_BIN` to point the gateway at an
 Claudex streams text, reasoning summaries and tool activity from Grok, and queues follow-ups against the same native session ID.
 Inherited Claude rules, memory and skill references travel with the handoff. Grok discovers compatible tools and MCP servers through
 its local configuration. Constrained Grok workspaces use the CLI's filesystem sandbox on Linux, WSL2 and macOS.
+
+For browser work, configure a browser MCP in the Grok installation that Claudex uses. On WSL2 and Linux, the Firefox launcher
+below gives each browser process a temporary cache and reuses the installed browser binaries. Set it up from this checkout.
+
+```bash
+browser_dir="$HOME/.local/share/claudex/browser"
+npm install --prefix "$browser_dir" --save-exact @playwright/mcp@0.0.84
+PLAYWRIGHT_SKIP_BROWSER_GC=1 node "$browser_dir/node_modules/playwright/cli.js" install firefox
+install -m 0644 scripts/grok-browser.py "$browser_dir/launch.py"
+grok mcp add --scope user playwright -- "$(command -v python3)" "$browser_dir/launch.py"
+grok mcp doctor playwright
+```
+
+For launches that need the browser, use `sandbox: "workspace-write"` and `permission_mode: "auto"`. The browser tool remains
+subject to Grok's permission policy. New turns load the Grok configuration, including follow-ups to saved sessions.
+An isolated browser starts with a fresh profile.
 
 
 ### Windows PowerShell
