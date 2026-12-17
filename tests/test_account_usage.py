@@ -269,3 +269,26 @@ def test_cancelled_usage_waiter_does_not_reuse_finished_read_after_a_reset():
         result = await usage.consume({'idempotency_key': 'after-cancel'})
         assert result['usage']['reset_credits']['available_count'] == 2
     asyncio.run(check())
+
+
+def test_grok_native_quota_and_read_only_mcp_snapshots(tmp_path, monkeypatch):
+    from codex_sessions.mcp import Bridge
+
+    app = create_app(tmp_path, tmp_path / "socket", tmp_path / "data")
+    service = app.state.service
+    service.rpc = UsageRuntime()
+    monkeypatch.setattr(service.grok, "executable", lambda: "grok")
+    async def read(executable, *args):
+        assert (executable, args) == ("grok", ("usage", "--json"))
+        return {"status": "ok", "plan": "Ultra", "period": "weekly", "usedPercent": 0.8,
+                "resetsAt": "2026-12-20T06:56:15Z", "email": "private@example.com"}
+    monkeypatch.setattr("codex_sessions.account_usage.grok_json", read)
+    grok = request(app, "GET", "/api/account/usage?provider=grok").json()
+    assert grok["limits"][0]["primary"]["used_percent"] == 0.8
+    assert grok["limits"][0]["primary"]["window_minutes"] == 10080
+    assert grok["reset_credits"] is None
+    reply = asyncio.run(Bridge(service.protocol.dispatch).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": "account_usage", "arguments": {}}}))["result"]["structuredContent"]
+    assert reply["codex"]["earned_resets"] == 3 and reply["grok"]["plan_type"] == "Ultra"
+    assert "private" not in json.dumps(reply)
+    assert "earned-1" not in json.dumps(reply)

@@ -25,6 +25,7 @@ INSTRUCTIONS = (
     "It applies on a subsequent Claudex turn. Switching can write a fresh prompt cache and increase token usage. "
     "Keep inherit_context=true for normal Codex and Grok delegation so caller rules, memories, skills and "
     "a digest-checked public transcript reference are inherited. A task brief, plan or second opinion still uses inheritance. Inspect inherited_context or the task receipt for handoff status and counts. "
+    "Use inherit for a partial handoff and account_usage for both plans. "
     "inherit_context=false deliberately creates an isolated handoff; never use it silently to bypass an export error. "
     "Save thread/turn/message handles or the MCP taskId. Continue parent work and wait on those exact handles with agents_wait "
     "(up to 60 seconds), or tasks/get for an MCP task. Repeated agents_list/status enumeration wastes context. "

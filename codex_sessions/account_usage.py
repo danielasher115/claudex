@@ -2,7 +2,9 @@
 import asyncio
 import math
 import time
+from datetime import datetime
 
+from .grok import grok_json
 from .rpc import RpcError
 
 
@@ -61,6 +63,12 @@ def snapshot(payload):
 
 
 class AccountUsage:
+    provider_name = 'Codex'
+    read_timeout = 8
+
+    async def read(self):
+        return snapshot(await self.service.rpc.call('account/rateLimits/read', {}))
+
     def __init__(self, service):
         self.service = service
         self.cached = None
@@ -91,18 +99,16 @@ class AccountUsage:
 
     async def _read(self):
         result = {'status': 'unavailable', 'plan_type': None, 'limits': [], 'reset_credits': None,
-                  'message': 'Plan usage is unavailable from this Codex runtime.'}
+                  'message': f'Plan usage is unavailable from the {self.provider_name} runtime.'}
         try:
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(self.read_timeout):
                 for _ in range(2):
                     version = self.version
-                    payload = await self.service.rpc.call('account/rateLimits/read', {})
-                    if not isinstance(payload, dict):
-                        raise ValueError('Invalid account usage snapshot')
+                    data = await self.read()
                     if version == self.version:
-                        result = snapshot(payload)
+                        result = data
                         break
-        except (RpcError, OSError, TimeoutError, ValueError, TypeError):
+        except (RpcError, OSError, TimeoutError, ValueError, TypeError, AttributeError):
             pass
         result['checked_at'] = time.time()
         self.cached, self.at = result, time.monotonic()
@@ -139,3 +145,41 @@ class AccountUsage:
             if outcome not in {'reset', 'alreadyRedeemed', 'nothingToReset', 'noCredit'}:
                 raise AccountUsageError('The Codex runtime returned an unknown reset result.')
             return {'outcome': outcome, 'usage': usage}
+
+
+def grok_snapshot(payload):
+    if not isinstance(payload, dict) or payload.get('status') != 'ok':
+        raise ValueError('The Grok CLI did not report its plan usage')
+    used = number(payload.get('usedPercent'))
+    resets = text(payload.get('resetsAt'))
+    try:
+        when = datetime.fromisoformat(resets.replace('Z', '+00:00')) if resets else None
+        reset_at = when.timestamp() if when and when.tzinfo else None
+    except (ValueError, OverflowError, OSError):
+        reset_at = None
+    period = text(payload.get('period'))
+    minutes = {'daily': 1440, 'weekly': 10080}.get(period)
+    limits = [{'id': 'grok', 'name': 'Grok', 'primary': {
+        'used_percent': used, 'window_minutes': minutes, 'resets_at': reset_at, 'period': period,
+    }, 'secondary': None, 'credits': None}] if used is not None and 0 <= used <= 100 else []
+    return {'provider': 'grok', 'status': 'available' if limits else 'unavailable', 'plan_type': text(payload.get('plan')),
+            'limits': limits, 'reset_credits': None, 'checked_at': time.time()}
+
+
+class GrokAccountUsage(AccountUsage):
+    provider_name = 'Grok'
+    read_timeout = 17
+
+    async def read(self):
+        executable = self.service.grok.executable()
+        if not executable:
+            return {'status': 'unavailable', 'plan_type': None, 'limits': [], 'reset_credits': None,
+                    'message': 'Install and sign in to Grok CLI to see plan usage.'}
+        return grok_snapshot(await grok_json(executable, "usage", "--json"))
+
+
+def compact_usage(data):
+    return {**{key: data[key] for key in ('status', 'plan_type', 'checked_at')},
+            'limits': [{key: limit[key] for key in ('id', 'primary', 'secondary')} for limit in data['limits']],
+            'earned_resets': (data.get('reset_credits') or {}).get('available_count'),
+            **({'message': data['message']} if data.get('message') else {})}

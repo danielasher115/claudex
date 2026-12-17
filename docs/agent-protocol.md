@@ -158,6 +158,18 @@ selected filter. Keep the filter when loading another page; restart discovery if
 
 ## Compact observations and Code Mode
 
+Use `account_usage` to read Codex and Grok quota snapshots together or with `provider` set to one runtime. The response includes the
+current usage windows, reset times, and the Codex earned reset count. Spending a reset is a separate dashboard action.
+
+Use `inherit` on `agents_launch` to choose categories explicitly. For example, `{"memories":false,"skills":["review"],"mcps":["github"],"conversation":false}`
+retains project instructions, keeps the named caller skill and configured MCP, and skips memories and the transcript snapshot.
+
+Claudex keeps individual MCP tools and lets Claude Code discover them with Tool Search or batch them with client-side Code Mode.
+Cloudflare's server-side search and execute pattern helps with very large operation catalogs. Datadog additionally splits read-only
+execution from writes. A generic server-side executor here would also need to preserve the launch hook, per-tool approvals, durable
+receipts, and exact cancellation. Client-side batching keeps those existing boundaries in place.
+
+
 `agents.status`, `agents.attach`, `agents.wait`, and `agents.result` return compact summaries by default. Final reports and structured
 results remain complete. Command strings, patches, queued-message bodies, and inherited file inventories are available explicitly;
 `details_available` identifies compacted fields, and command counts, diff availability, source warnings, and task handles remain visible.

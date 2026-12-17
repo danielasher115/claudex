@@ -8,12 +8,14 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
+from .account_usage import compact_usage
 from .artifacts import Artifacts
 from .rpc import RpcError
 from .interfaces import tools
 from .context import capture, merge, render, report as report_context, report_request
 from .grok import owns as is_grok
 from .inheritance import conversation_inputs
+from .launch_selection import child_selection, select_context, validate_selection
 from .delivery import resolve_send
 from .turns import Turns
 from .guide import SKILL_NAME, SKILL_URI, read_skill
@@ -73,6 +75,13 @@ class Protocol:
             return await asyncio.to_thread(self.artifacts.put, params)
         if method == "artifacts.get":
             return self.artifacts.get(params.get("artifact_id"))
+        if method == "account.usage":
+            provider = params.get("provider")
+            if provider not in (None, "codex", "grok"):
+                raise ValueError("Choose codex or grok.")
+            providers = (provider,) if provider else ("codex", "grok")
+            snapshots = await asyncio.gather(*(self.service.plan_usage(name, params.get("refresh", False)) for name in providers))
+            return {name: compact_usage(data) for name, data in zip(providers, snapshots)}
         if method == "models.list":
             provider = params.get("provider")
             grok = getattr(self.service, "grok", None)
@@ -101,6 +110,9 @@ class Protocol:
             return await self.attach(session_id)
         if method == "agents.children":
             await self.service.session(session_id)
+            if is_grok(session_id):
+                await self.service.sessions()
+                return self.service.display_children(session_id)
             return self.children(session_id)
         if method == "agents.set_model":
             return await self.service.session_models.set(session_id, params)
@@ -335,6 +347,7 @@ class Protocol:
             raise ValueError("Upload files with artifacts.put first; local paths are supported by the MCP and CLI clients")
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
             raise ValueError("A prompt of up to 100,000 characters is required")
+        requested_selection = validate_selection(body.get("inherit", {}))
         limits = body.get("limits") or {}
         if not isinstance(limits, dict) or set(limits) - {"max_depth", "max_children"}:
             raise ValueError("Supported limits are max_depth and max_children")
@@ -385,17 +398,19 @@ class Protocol:
             attachment_inputs = self.artifacts.inputs(ids)
             context = {}
             inherit_context = body.get("inherit_context", parent_request.get("inherit_context", True))
+            selection = child_selection(parent_request.get("inherit", {}), requested_selection)
             if inherit_context:
                 if parent and "context" in parent_request:
                     context = merge(parent_request["context"], body.get("context") or {})
                 elif "context" in body:
                     context = merge({}, body["context"])
                 else:
-                    context = await asyncio.to_thread(capture, cwd, codex_home=self.service.home)
+                    context = await asyncio.to_thread(capture, cwd, codex_home=self.service.home, **({"selection": selection} if selection else {}))
             elif body.get("context"):
                 context = merge({}, body["context"])
             if body.get("session_summary"):
                 context = merge(context, {"session_summary": body["session_summary"]})
+            context = select_context(context, selection)
             history_inputs = await asyncio.to_thread(conversation_inputs, context, self.data_dir)
             if context.get("caller", {}).get("permission_mode") == "plan":
                 if body.get("sandbox") not in (None, "read-only") or (body.get("config") or {}).get("sandbox_mode") not in (None, "read-only"):
@@ -436,7 +451,7 @@ class Protocol:
                     params[target] = value
             if provider == "codex":
                 config = body.get("config") or parent_request.get("config")
-                params.update(await self.service.thread_lifecycle.worker_parameters(cwd, config, params.get("developerInstructions"), context))
+                params.update(await self.service.thread_lifecycle.worker_parameters(cwd, config, params.get("developerInstructions"), context, selection))
             self.service.db.execute("INSERT INTO launch_requests VALUES (?,?,NULL,'starting')", (request_id, fingerprint)); self.service.db.commit()
             try:
                 if provider == "grok":
@@ -446,7 +461,8 @@ class Protocol:
                     session_id = result["thread"]["id"]
                 name = str(body.get("name") or prompt.splitlines()[0])[:180]
                 stored = {**parent_request, **body, "attachments": ids, "model": model, "requested_model": requested_model,
-                          "effort": effort, "context": context, "inherit_context": inherit_context, "provider": provider}
+                          "effort": effort, "context": context, "inherit_context": inherit_context, "provider": provider,
+                          **({"inherit": selection} if selection else {})}
                 self.service.db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", (session_id, parent_id, name, depth, max_depth, max_children, sandbox, str(cwd), None, time.time(), json.dumps(stored)))
                 self.service.db.execute("INSERT OR IGNORE INTO managed VALUES (?)", (session_id,))
                 self.service.db.execute("UPDATE launch_requests SET session_id=? WHERE id=?", (session_id, request_id)); self.service.db.commit()

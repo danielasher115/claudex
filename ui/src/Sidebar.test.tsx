@@ -150,3 +150,21 @@ test("nested agents stay in their root chat while pins, search, status and missi
   expect(titles()).toContain("Run child");
   expect(titles()).toContain("Run grandchild");
 });
+
+
+test("running sidebar rows show elapsed time while saved rows show their last update", () => {
+  const now = 2_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+  sessions[0] = { ...sessions[0], updated_at: now, activity: {
+    phase: "thinking", label: "Thinking", detail: "", turn_id: "turn",
+    turn_started_at: now - 125, phase_started_at: now - 125, last_event_at: now, last_update: "", source: "live", tool_count: 0,
+  } };
+  sessions[1] = { ...sessions[1], status: "saved", updated_at: now - 3600 };
+  render(<App />); publish();
+  const navigation = within(screen.getByRole("navigation", { name: "Sessions" }));
+  const active = within(navigation.getByRole("button", { name: /Run active/ }));
+  expect(active.getByText("2m 5s")).toBeTruthy();
+  expect(active.queryByText("just now")).toBeNull();
+  expect(active.getByText("codex").title).toMatch(/^Last updated /);
+  expect(within(navigation.getByRole("button", { name: /Run newest/ })).getByText("1h ago")).toBeTruthy();
+});

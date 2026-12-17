@@ -223,6 +223,10 @@ class SessionDetails:
         row = {'title': run['title'], 'cwd': run['cwd'], 'source': 'grok', 'model_provider': 'grok', 'sandbox_policy': run['sandbox']}
         recorded, cwd, warnings = await asyncio.to_thread(self.recorded, session_id, row, agent, {'model': run['model']}, 'Grok CLI stream')
         recorded['settings']['approval_policy'] = 'dontAsk'
+        if effort := run.get('effort') or await service.grok.effort_for(session_id, run['model']):
+            recorded['settings']['effort'] = effort
+        if usage := await service.grok.usage_for(session_id):
+            recorded['context']['token_usage'] = usage
         current = {name: inventory_section(name, 'not_requested') for name in INVENTORIES}
         for name in SECTIONS[section]:
             current[name] = {'status': 'unavailable', 'source': 'Grok CLI', 'message': 'Grok did not report this inventory.'}

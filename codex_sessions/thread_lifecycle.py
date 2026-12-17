@@ -6,7 +6,7 @@ import time
 from .rpc import RpcError
 from .grok import owns as is_grok
 from .context import render
-from .worker_policy import DELEGATION_INSTRUCTIONS, isolated_config
+from .worker_policy import DELEGATION_INSTRUCTIONS, apply_codex_selection, isolated_config
 
 STARTUP_TIMEOUT = 120
 MISSING_HISTORY_ERROR = 'Agent never became available in daemon history or loaded threads before its startup deadline.'
@@ -27,12 +27,14 @@ class ThreadLifecycle:
     def runtime_config(overrides=None):
         return {"thread_unload_delay_secs": 1, **(overrides or {})}
 
-    async def worker_parameters(self, cwd, overrides=None, developer_instructions=None, context=None):
+    async def worker_parameters(self, cwd, overrides=None, developer_instructions=None, context=None, selection=None):
         result = await self.service.rpc.call('config/read', {'cwd': str(cwd), 'includeLayers': False})
         effective = result.get('config')
         if not isinstance(effective, dict) or not isinstance(effective.get('mcp_servers', {}), dict):
             raise RpcError('Codex did not return a valid MCP configuration for worker isolation')
-        config = isolated_config(effective.get('mcp_servers', {}), self.runtime_config(overrides))
+        selection = selection or {}
+        config = isolated_config(effective.get('mcp_servers', {}), self.runtime_config(overrides), selection.get('mcps', True))
+        await apply_codex_selection(self.service.rpc, cwd, effective, config, selection)
         if developer_instructions is None:
             developer_instructions = config.get('developer_instructions', effective.get('developer_instructions'))
         instructions = '\n\n'.join(value for value in (developer_instructions, render(context) if context else None,
@@ -45,7 +47,7 @@ class ThreadLifecycle:
         if agent:
             request = json.loads(agent['request_json'])
             params.update(await self.worker_parameters(cwd, request.get('config'), request.get('developer-instructions'),
-                                                       request.get('context')))
+                                                       request.get('context'), request.get('inherit')))
         return params
 
     def failure(self, session_id):

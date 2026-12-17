@@ -1,12 +1,17 @@
 import asyncio
+import base64
+import subprocess
 import sys
 import uuid
 
 import pytest
+from PIL import Image
 
 from codex_sessions.grok import Grok
 from codex_sessions.gateway import Gateway
 from codex_sessions.mcp import TASKS, VERSION, Bridge
+from codex_sessions.platform import quiet_process_options
+from codex_sessions.server import source_items
 
 
 FIXTURE = '''
@@ -26,12 +31,14 @@ session_id = args[args.index("--resume" if resume else "--session-id") + 1]
 def emit(kind, **values):
     print(json.dumps({"type": kind, "session_id": session_id, **values}), flush=True)
 
-emit("system", subtype="init", model="grok-native-fixture", skills=["workspace-review"],
+model = args[args.index("--model") + 1] if "--model" in args else "grok-native-fixture"
+emit("system", subtype="init", model=model, skills=["workspace-review"],
      mcp_servers=[{"name": "workspace_docs", "status": "connected"}])
 
 state = cwd / (session_id + ".session")
 if resume:
     assert "Check the earlier file" in prompt
+    assert model == "grok-alternate" and args[args.index("--reasoning-effort") + 1] == "xhigh"
     emit("result", subtype="success", result="Resumed " + state.read_text())
 else:
     assert "Project rule: protect the domain boundary" in prompt
@@ -48,9 +55,19 @@ else:
     emit("assistant", message={"stop_reason": "tool_use", "content": [{"type": "text", "text": "Reading the fixture"}, tool]})
     marker = (cwd / "example.txt").read_text()
     emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "read-1", "content": marker}]})
+    task = {"type": "tool_use", "id": "delegate-1", "name": "Agent", "input": {"description": "Review sources", "prompt": "Check media."}}
+    emit("assistant", message={"stop_reason": "tool_use", "content": [task]})
+    screenshot = {"type": "tool_use", "id": "screenshot", "name": "workspace_docs__capture", "input": {}}
+    emit("assistant", parent_tool_use_id="delegate-1", message={"stop_reason": "tool_use", "content": [screenshot]})
+    emit("user", parent_tool_use_id="delegate-1", message={"content": [{"type": "tool_result", "tool_use_id": "screenshot",
+         "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": (cwd / "image.b64").read_text()}}]}]})
+    emit("assistant", parent_tool_use_id="delegate-1", message={"stop_reason": "end_turn", "content": [{"type": "text", "text": "Subagent report"}]})
+    emit("user", message={"content": [{"type": "tool_result", "tool_use_id": "delegate-1", "content": "Subagent report"}]})
     emit("assistant", message={"stop_reason": "end_turn", "content": [{"type": "text", "text": marker}]})
+    (cwd / "example.txt").write_text("updated by a Grok tool")
     state.write_text(marker)
-    emit("result", subtype="success", result=marker)
+    emit("result", subtype="success", result=marker,
+         usage={"input_tokens": 10, "cache_read_input_tokens": 20, "output_tokens": 5})
 '''
 
 
@@ -60,6 +77,10 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "example.txt").write_text("native marker", encoding="utf-8")
+    Image.new("RGB", (4, 4)).save(workspace / "shot.png")
+    (workspace / "image.b64").write_bytes(base64.b64encode((workspace / "shot.png").read_bytes()))
+    for args in (("init", "-q"), ("add", "example.txt"), ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Initial")):
+        subprocess.run(["git", "-C", str(workspace), *args], check=True, capture_output=True, **quiet_process_options())
     monkeypatch.setattr(Grok, "executable", staticmethod(lambda: sys.executable))
     real_spawn = asyncio.create_subprocess_exec
 
@@ -120,6 +141,9 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
                         break
                     await asyncio.sleep(.05)
             assert (await gateway.session(session_id))["active_turn_id"] == turn_id
+            staged = await call("agents_set_model", {"thread_id": session_id, "model": "grok-alternate", "effort": "xhigh"})
+            assert staged["applies_to"] == "next_turn"
+            assert (await gateway.session(session_id))["model"] == "grok-native-fixture"
             active = await request("tasks/get", {"taskId": task_id})
             assert active["status"] == "working"
             followup = await call("agents_send", {"thread_id": session_id, "text": "Check the earlier file"})
@@ -140,6 +164,16 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             assert len([item for item in history["items"] if item.get("text") == "Reading the fixture"]) == 1
             tool = next(item for item in history["items"] if item.get("tool") == "read_file")
             assert tool["status"] == "completed" and tool["contentItems"][0]["text"] == "native marker"
+            assert any("+updated by a Grok tool" in (item.get("workspace_diff") or "") for item in history["items"])
+            child_id = next(item["agentThreadId"] for item in history["items"] if item["type"] == "subAgentActivity")
+            assert gateway.grok.lineage()[child_id]["native_parent_id"] == session_id
+            child = await gateway.session(child_id)
+            assert child["status"] == "saved" and not child["can_send"]
+            child_history = await gateway.page(child_id, compact=True)
+            assert any(item.get("text") == "Subagent report" for item in child_history["items"])
+            assert any(item.get("images") for item in source_items(child_history["items"]))
+            usage = await gateway.grok.usage_for(session_id)
+            assert (usage["kind"], usage["last"]["total_tokens"], usage["model_context_window"]) == ("grok_turn", 35, None)
             details = await gateway.details.get(session_id)
             assert details["current"]["mcp"]["items"][0]["name"] == "workspace_docs"
             assert details["recorded"]["settings"]["model_provider"] == "grok"
@@ -156,6 +190,8 @@ def test_grok_stream_tools_mcp_queue_and_resume_after_gateway_restart(tmp_path, 
             second = await resumed.protocol.dispatch("agents.wait", {"thread_id": session_id, "message_id": queued["id"], "timeout_seconds": 10})
             assert (second["status"], second["report"]) == ("completed", "Resumed native marker")
             assert second["turn_id"] != turn_id
+            summary = await resumed.session(session_id)
+            assert (summary["model"], summary["effort"]) == ("grok-alternate", "xhigh")
             assert (await resumed.protocol.attach(session_id))["provider"] == "grok"
             history = await resumed.page(session_id, compact=True)
             assert [item["text"] for item in history["items"] if item.get("phase") == "final_answer"] == [

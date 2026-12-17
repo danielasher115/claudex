@@ -2,6 +2,8 @@
 import copy
 import re
 
+from .launch_selection import selected
+
 
 DELEGATION_INSTRUCTIONS = (
     "Delegate with native Codex subagent tools: spawn_agent, send_input, wait and close_agent "
@@ -39,7 +41,7 @@ def gateway_mcp(name, server):
     return isinstance(command, str) and isinstance(args, list) and all(isinstance(arg, str) for arg in args) and gateway_command(command, args)
 
 
-def isolated_config(effective, overrides):
+def isolated_config(effective, overrides, mcps=True):
     config = copy.deepcopy(overrides)
     servers = config.pop('mcp_servers', {})
     if not isinstance(servers, dict):
@@ -60,8 +62,39 @@ def isolated_config(effective, overrides):
         original, supplied = effective.get(name, {}), servers.get(name, {})
         if not isinstance(original, dict) or not isinstance(supplied, dict):
             raise ValueError('MCP server configurations must be objects')
-        if gateway_mcp(name, {**original, **supplied}):
+        if not selected(mcps, name) or gateway_mcp(name, {**original, **supplied}):
             servers.setdefault(name, {})['enabled'] = False
     if servers:
         config['mcp_servers'] = servers
     return config
+
+
+async def apply_codex_selection(rpc, cwd, effective, config, selection):
+    plugins = selection.get("plugins", True)
+    skills = selection.get("skills", True)
+    if plugins is not True:
+        inventory = await rpc.call("plugin/list", {"cwds": [str(cwd)], "forceRefetch": False})
+        overrides = config.setdefault("plugins", {})
+        ignored = set(effective.get("plugins") or {})
+        for marketplace in inventory.get("marketplaces", []):
+            for plugin in marketplace.get("plugins", []):
+                name = plugin.get("name")
+                identity = plugin.get("id") or f"{name}@{marketplace.get('name')}"
+                if not selected(plugins, identity, name):
+                    overrides.setdefault(identity, {})["enabled"] = False
+                ignored.discard(identity)
+        for identity in ignored:
+            if not selected(plugins, identity, identity.split("@", 1)[0]):
+                overrides.setdefault(identity, {})["enabled"] = False
+
+    if skills is not True:
+        inventory = await rpc.call("skills/list", {"cwds": [str(cwd)], "forceReload": False})
+        overrides = config.setdefault("skills", {})
+        existing = overrides.get("config", (effective.get("skills") or {}).get("config", []))
+        rows = [skill for entry in inventory.get("data", []) for skill in entry.get("skills", [])]
+        overrides["config"] = [*(existing or []),
+                               *({"path": skill["path"], "enabled": False} for skill in rows
+                                 if skill.get("path") and not selected(skills, skill.get("name"), skill["path"]))]
+        if not skills:
+            overrides["include_instructions"] = False
+            overrides["bundled"] = {**overrides.get("bundled", {}), "enabled": False}

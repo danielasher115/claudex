@@ -143,8 +143,10 @@ export function App() {
 }
 
 function SessionRow({ session: s, selected, go, pinned, togglePin }: { session: Session; selected: string | null; go: (id: string) => void; pinned: boolean; togglePin: (id: string) => void }) {
+  const active = s.status === "active";
+  const updated = exactTime(s.updated_at);
   return <div className={`session-row group/row ${s.id === selected ? "bg-selected" : "hover:bg-hover"}`}>
-    <button aria-current={s.id === selected ? "page" : undefined} onClick={() => go(s.id)} className="min-w-0 flex-1 text-left" title={s.title}><div className="flex items-center gap-2"><Status status={s.status} compact phase={s.activity?.phase} /><span className="min-w-0 truncate text-[13px] font-medium">{s.title}</span></div>{s.status === "active" && <div className="pl-3.5"><ActivityLine session={s} /></div>}<div className="mt-1.5 flex items-center gap-2 pl-3.5 text-[10.5px] text-faint"><span className="min-w-0 truncate">{s.model || "Codex"}</span><span className="ml-auto shrink-0" title={exactTime(s.updated_at)}>{ago(s.updated_at)}</span></div></button>
+    <button aria-current={s.id === selected ? "page" : undefined} onClick={() => go(s.id)} className="min-w-0 flex-1 text-left" title={s.title}><div className="flex items-center gap-2"><Status status={s.status} compact phase={s.activity?.phase} /><span className="min-w-0 truncate text-[13px] font-medium">{s.title}</span></div>{active && <div className="pl-3.5"><ActivityLine session={s} /></div>}<div className="mt-1.5 flex items-center gap-2 pl-3.5 text-[10.5px] text-faint"><span className="min-w-0 truncate" title={active ? `Last updated ${updated}` : undefined}>{s.model || "Codex"}</span>{!active && <span className="ml-auto shrink-0" title={updated}>{ago(s.updated_at)}</span>}</div></button>
     <button className={`pin-button ${pinned ? "opacity-60" : "opacity-0 group-hover/row:opacity-60 focus:opacity-100"}`} title={pinned ? "Unpin session" : "Pin session"} aria-label={pinned ? "Unpin session" : "Pin session"} onClick={() => togglePin(s.id)}><Pin className={`size-3 ${pinned ? "fill-current" : ""}`} /></button>
   </div>;
 }

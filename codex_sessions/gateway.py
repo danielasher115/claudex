@@ -27,7 +27,7 @@ from .thread_lifecycle import ThreadLifecycle
 from .session_details import SessionDetails
 from .changes import Changes
 from .background_shells import BackgroundShells
-from .account_usage import AccountUsage
+from .account_usage import AccountUsage, GrokAccountUsage
 from . import agent_hierarchy
 from .grok import Grok, owns as is_grok
 
@@ -75,6 +75,7 @@ class Gateway:
         self.models = Models(self)
         self.session_models = SessionModels(self)
         self.account_usage = AccountUsage(self)
+        self.grok_usage = GrokAccountUsage(self)
         self.details = SessionDetails(self)
         self.changes = Changes(self)
         self.background_shells = BackgroundShells(self)
@@ -85,6 +86,12 @@ class Gateway:
         self.media_jobs = set()
         self.rpc.on_request = self.protocol.native_call
         self.rpc.on_notification = self.notification
+
+    async def plan_usage(self, provider, refresh=False):
+        if provider not in ("codex", "grok"):
+            raise ValueError("Choose codex or grok.")
+        usage = self.grok_usage if provider == "grok" else self.account_usage
+        return await usage.get(refresh=refresh)
 
     def notification(self, message):
         self.thread_lifecycle.observe(message)
@@ -228,6 +235,7 @@ class Gateway:
         sessions.extend(self.grok.summaries())
         sessions.sort(key=lambda s: (s["status"] == "active", s["updated_at"]), reverse=True)
         metadata = {identity: {**live.get(identity, {}), **rows.get(identity, {})} for identity in rows.keys() | live.keys()}
+        metadata.update(self.grok.lineage())
         agent_hierarchy.enrich(sessions, metadata, agent_rows)
         self.cached = {"sessions": sessions, "connection": {"connected": self.rpc.ws is not None and not self.rpc.error, "error": self.rpc.error, "home": str(self.home), "socket": str(self.rpc.socket)}}
         self.cache_at = time.monotonic()
@@ -273,6 +281,8 @@ class Gateway:
                 session["model"] = request.get("model") or ""
             if session["model"] == request.get("model") and not session.get("effort"):
                 session["effort"] = request.get("effort")
+        if is_grok(session_id) and not session.get("effort"):
+            session["effort"] = await self.grok.effort_for(session_id, session["model"])
         session["next_turn_settings"] = self.session_models.get(session_id)
         return session
 
@@ -652,7 +662,7 @@ class Gateway:
             if self.media_jobs:
                 await asyncio.gather(*list(self.media_jobs), return_exceptions=True)
             await self.grok.close()
-            await self.account_usage.close()
+            await asyncio.gather(self.account_usage.close(), self.grok_usage.close())
             await self.changes.close()
             await self.protocol.turns.close()
             await self.rpc.close()

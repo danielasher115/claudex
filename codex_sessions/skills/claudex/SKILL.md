@@ -15,6 +15,24 @@ precedence over gateway delegation guidance inherited from this skill or earlier
 Claudex dynamic delegation tools, and only the recursive Claudex MCP is disabled in their thread configuration. Other MCP servers,
 settings and inherited rules, memories and skills remain available. Keep using the full Claudex MCP from the external parent.
 
+## Set up project tools and skills
+
+When the user asks to make a tool or workflow available to delegated agents, work from the project root. Read the existing
+`AGENTS.md` first. If it is missing, use Codex's interactive `/init` to scaffold it or write a short shared `AGENTS.md` with the
+user's project rules. Both Codex and Grok discover root `AGENTS.md`.
+
+Put portable project skills, including all referenced resources, under `.agents/skills/<name>/SKILL.md`. Use the installed
+Impeccable package's skill installer when available. For a new skill, prefer Codex's `$skill-creator` or Grok's interactive
+`/create-skill` so the runtime can generate and validate its layout. Grok's `generate-rule` generates a Cursor rule. Update
+`AGENTS.md` with when to apply required skills and the project-relative paths. Preserve the project's existing instructions.
+
+For a plugin such as Superpowers, check the native plugin inventory in the same CLI home and workspace used by Claudex. Use the
+provider's plugin manager to install and enable it when the user asks. For their publisher marketplaces, use
+[Superpowers](https://github.com/obra/superpowers-marketplace) and [Impeccable](https://github.com/pbakaus/impeccable). Grok provides `grok plugin list`, `grok plugin validate`,
+`grok plugin install`, and `grok plugin enable`. Codex provides `codex plugin list` and `codex plugin add`. Check `codex plugin add --help` for the configured marketplace syntax. Verify that the plugin
+and actual skill names appear in the runtime inventory before delegating. A workspace should reference the installed plugin and its
+required capabilities in `AGENTS.md`. Keep credentials and user-local runtime state out of the repository.
+
 ## Change model or effort on an existing session
 
 Use `agents_set_model` with the existing `thread_id` and a model family name, advertised reasoning effort, or both.
@@ -39,7 +57,25 @@ MCP configuration. Its permission policy controls tool access. Read-only launche
 Use Grok's native Agent tool for its own subagents. Image attachments are supplied as local paths for Grok's file reader.
 
 Grok follow-ups use `agents_send` with no mode or with `mode:"queue"`. The native CLI resumes the same conversation after the current work finishes.
-Use `agents_cancel` or `agents_stop` to interrupt. Select Grok's model and effort at launch. Codex supports changing those settings on a saved session.
+Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging a model or effort change for the next Claudex turn.
+
+## Select a partial handoff
+
+Normal delegation inherits the caller context. If the user asks for a partial handoff, set `inherit` in `agents_launch`.
+Omitted keys keep their defaults. Each category takes `true`, `false`, or a list of names or path globs.
+Use `conversation: false` to skip the caller transcript snapshot. The task prompt and explicit attachments still travel with the launch.
+
+```json
+{"prompt":"Review the API changes.","inherit":{"instructions":["CLAUDE.md","AGENTS.md"],"memories":false,"skills":["review"],"plugins":false,"mcps":["github"],"conversation":false}}
+```
+
+`instructions`, `memories`, `skills` and `plugins` select the caller material Claudex passes. Codex also applies skill and plugin
+restrictions to its native inventory when requested. Grok suppresses its Claude skill and instruction autodiscovery for restricted
+categories and retains its own native skill and plugin configuration. MCP selection restricts configured Codex servers and Grok MCP
+tool access. A read-only Grok worker keeps its local read and search boundary. Use the dashboard details to verify actual connections.
+
+Use `account_usage` for current Codex and Grok plan limits. It is a read-only tool and can select one provider. Read it before choosing
+a provider when quotas matter. Missing usage means the runtime did not provide quota data.
 
 ## Start work
 

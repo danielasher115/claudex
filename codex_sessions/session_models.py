@@ -31,25 +31,28 @@ class SessionModels:
 
         async with self.service.turn_locks[session_id]:
             session = await self.service.session(session_id, fresh=True)
-            if session.get("provider") == "grok":
-                raise ValueError("Choose the Grok model and effort when launching the session.")
             if not session["can_send"]:
                 raise ValueError(session.get("reason") or "This session is unavailable for model changes")
             previous = self.get(session_id) or session
             preferred = requested_model or previous.get("model")
             if not preferred:
                 raise ValueError("The current model is unknown. Choose a model along with the reasoning effort.")
-            model = await self.service.models.resolve(preferred)
-            catalog = await self.service.models.get()
-            info = next((row for row in catalog["models"] if row["id"] == model), None)
-            if info is None:
-                raise ValueError("The available models changed. Reload the catalog and retry.")
-            efforts = info["efforts"]
-            if requested_effort is not None and requested_effort not in efforts:
-                raise ValueError(f"Effort {requested_effort} is not supported by {model}")
-            previous_effort = previous.get("effort")
-            default_effort = info["default_effort"] if info["default_effort"] in efforts else next(iter(efforts), None)
-            effort = requested_effort or (previous_effort if previous_effort in efforts else default_effort)
+            if session.get("provider") == "grok":
+                model = preferred.strip()
+                effort = requested_effort or (previous.get("effort") if model == previous.get("model") else None)
+                self.service.grok.validate(model, effort, session["sandbox"])
+            else:
+                model = await self.service.models.resolve(preferred)
+                catalog = await self.service.models.get()
+                info = next((row for row in catalog["models"] if row["id"] == model), None)
+                if info is None:
+                    raise ValueError("The available models changed. Reload the catalog and retry.")
+                efforts = info["efforts"]
+                if requested_effort is not None and requested_effort not in efforts:
+                    raise ValueError(f"Effort {requested_effort} is not supported by {model}")
+                previous_effort = previous.get("effort")
+                default_effort = info["default_effort"] if info["default_effort"] in efforts else next(iter(efforts), None)
+                effort = requested_effort or (previous_effort if previous_effort in efforts else default_effort)
             self.db.execute(
                 "INSERT INTO session_models VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET model=excluded.model, effort=excluded.effort",
                 (session_id, model, effort),

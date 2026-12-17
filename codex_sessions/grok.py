@@ -11,9 +11,13 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from functools import lru_cache
+
+from .context_usage import snapshot
 
 from .grok_events import GrokEvents
-from .platform import detached_process_options
+from .launch_selection import selected
+from .platform import detached_process_options, quiet_process_options
 from .rpc import RpcError
 
 PREFIX = "grok:"
@@ -25,6 +29,92 @@ BRIDGE_NAMES = ("claudex", "codex-session", "codex-sessions", "codex-mcp", "code
 
 def owns(session_id):
     return isinstance(session_id, str) and session_id.startswith(PREFIX)
+
+
+def session_file(native_id, name):
+    home = Path(os.environ.get("GROK_HOME", Path.home() / ".grok")).expanduser().resolve()
+    root = home / "agent-host" / "sessions"
+    path = (root / str(uuid.UUID(native_id)) / name).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("Grok native session file is outside its session store")
+    return path
+
+
+def recorded_effort(native_id, model):
+    try:
+        with session_file(native_id, "grok-session-effort").open("rb") as stream:
+            lines = stream.read(256).decode().splitlines()
+        if len(lines) >= 2 and lines[0] == model and lines[1] in EFFORTS:
+            return lines[1]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@lru_cache(maxsize=64)
+def read_usage_file(path, signature, native_id):
+    with path.open("rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        return None
+    data = json.loads(raw)
+    if data.get("sessionId") != native_id:
+        return None
+    for turn in reversed(data.get("turns") or []):
+        usage = snapshot({
+            "input_tokens": turn.get("inputTokens"), "output_tokens": turn.get("outputTokens"),
+            "total_tokens": turn.get("totalTokens"), "cached_input_tokens": turn.get("cachedReadTokens"),
+        }, None)
+        if usage and (usage["last"].get("total_tokens") or usage["last"].get("input_tokens")):
+            return {**usage, "kind": "grok_turn"}
+    return None
+
+
+def recorded_usage(native_id):
+    try:
+        path = session_file(native_id, "usage.json")
+        stat = path.stat()
+        return read_usage_file(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size), native_id)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+async def grok_json(executable, *args, cwd=None):
+    process = await asyncio.create_subprocess_exec(
+        executable, *args, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, "GROK_DISABLE_AUTOUPDATER": "1"}, **quiet_process_options(),
+    )
+    try:
+        async with asyncio.timeout(15):
+            stdout, _ = await process.communicate()
+    except (TimeoutError, asyncio.CancelledError):
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+        await process.wait()
+        raise
+    if process.returncode:
+        raise ValueError("The Grok CLI could not read the requested runtime information.")
+    return json.loads(stdout)
+
+
+async def grok_mcp_denies(executable, cwd, selection):
+    if selection is True:
+        return BRIDGE_NAMES
+    if not selection:
+        return None
+    inspected = await grok_json(executable, "inspect", "--json", cwd=cwd)
+    servers = inspected.get("mcpServers") if isinstance(inspected, dict) else None
+    if not isinstance(servers, list) or any(not isinstance(server, dict) or not isinstance(server.get("name"), str) for server in servers):
+        raise ValueError("Grok did not report the workspace MCP inventory.")
+    names = {server["name"] for server in servers}
+    if not any(selected(selection, name) for name in names - set(BRIDGE_NAMES)):
+        raise ValueError("The requested MCP selection did not match any configured Grok server.")
+    denied = names - {name for name in names if selected(selection, name)}
+    if any(not re.fullmatch(r"[\w .-]+", name) for name in denied):
+        raise ValueError("A Grok server name cannot be represented by an exact denial rule.")
+    return tuple(sorted(denied | set(BRIDGE_NAMES)))
 
 
 class Grok:
@@ -39,6 +129,12 @@ class Grok:
                 model TEXT NOT NULL, effort TEXT, preview TEXT NOT NULL,
                 initialized INTEGER NOT NULL DEFAULT 0, inventory TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE TABLE IF NOT EXISTS grok_subagents (
+                id TEXT PRIMARY KEY, root_id TEXT NOT NULL, parent_id TEXT NOT NULL,
+                name TEXT NOT NULL, created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS grok_subagents_root ON grok_subagents(root_id);
+            CREATE TABLE IF NOT EXISTS grok_context_usage (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS grok_turns (
                 id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL,
                 completed_at REAL, status TEXT NOT NULL, error TEXT
@@ -90,6 +186,40 @@ class Grok:
         row = self.db.execute("SELECT inventory FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
         return json.loads(row[0]) if row else {}
 
+    def context_usage(self, session_id):
+        row = self.db.execute("SELECT payload FROM grok_context_usage WHERE session_id=?", (session_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    async def usage_for(self, session_id):
+        if usage := self.context_usage(session_id):
+            return usage
+        row = self.db.execute("SELECT native_id FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
+        return await asyncio.to_thread(recorded_usage, row[0]) if row else None
+
+    async def effort_for(self, session_id, model):
+        row = self.db.execute("SELECT native_id FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
+        return await asyncio.to_thread(recorded_effort, row[0], model) if row else None
+
+    def lineage(self):
+        return {row["id"]: {"native_parent_id": row["parent_id"]} for row in self.db.execute("SELECT id,parent_id FROM grok_subagents")}
+
+    def subagent_summaries(self, session_id=None):
+        rows = self.db.execute("""
+            SELECT n.*, t.status, t.completed_at, a.cwd, a.sandbox, g.model, g.inventory
+            FROM grok_subagents n JOIN grok_turns t ON t.session_id=n.id
+            JOIN agents a ON a.session_id=n.root_id JOIN grok_sessions g ON g.id=n.root_id
+        """ + (" WHERE n.id=?" if session_id else ""), (session_id,) if session_id else ())
+        for row in rows:
+            yield {
+                "id": row["id"], "title": row["name"], "preview": "", "cwd": row["cwd"], "sandbox": row["sandbox"],
+                "model": json.loads(row["inventory"]).get("model") or row["model"], "effort": None, "provider": "grok",
+                "source": "grok", "origin": "grok", "status": "active" if row["status"] == "inProgress" else "saved",
+                "flags": [], "created_at": row["created_at"], "updated_at": row["completed_at"] or row["created_at"], "archived": False,
+                "tokens": 0, "revision": f"grok-child:{row['status']}:{self.service.revisions.get(row['id'], 0)}",
+                "can_send": False, "can_stop": False, "can_steer": False, "can_steer_queued": False,
+                "reason": "This native Grok subagent is managed by its parent.",
+            }
+
     def summaries(self, session_id=None):
         sql = """
             SELECT s.*, a.name, a.cwd, a.sandbox, a.created_at,
@@ -107,7 +237,7 @@ class Grok:
                 failure = previous[0] if previous else "Grok never started. Launch a new session after checking the CLI."
             yield {
                 "id": row["id"], "title": row["name"], "preview": row["preview"],
-                "cwd": row["cwd"], "sandbox": row["sandbox"], "model": inventory.get("model") or row["model"], "effort": row["effort"],
+                "cwd": row["cwd"], "sandbox": row["sandbox"], "model": inventory.get("model") or row["model"], "effort": inventory.get("reasoning_effort") or row["effort"],
                 "source": "claude", "origin": "grok", "provider": "grok", "status": status, "flags": [],
                 "created_at": row["created_at"], "updated_at": row["updated_at"], "archived": False, "tokens": 0,
                 "revision": f"grok:{row['updated_at']}:{self.service.revisions.get(row['id'], 0)}",
@@ -115,6 +245,8 @@ class Grok:
                 "reason": failure or (None if available else "The Grok executable is unavailable."),
                 "activity": self.service.activity.snapshot(row["id"], status, []),
             }
+
+        yield from self.subagent_summaries(session_id)
 
     def page(self, table, params):
         session_id = params["threadId"]
@@ -147,8 +279,10 @@ class Grok:
     async def call(self, method, params):
         session_id = params["threadId"]
         if method == "turn/start":
-            return await self.start(session_id, params["input"])
+            return await self.start(session_id, params["input"], model=params.get("model"), effort=params.get("effort"))
         if method == "turn/interrupt":
+            if self.db.execute("SELECT 1 FROM grok_subagents WHERE id=?", (session_id,)).fetchone():
+                raise RpcError("This native Grok subagent is managed by its parent.", -32602)
             active = self.running.get(session_id)
             if active and active[0] == params["turnId"]:
                 active[2].set()
@@ -168,7 +302,7 @@ class Grok:
             return {"data": [{"turnId": row["turn_id"], "item": json.loads(row["payload"])} for row in rows], "nextCursor": cursor}
         raise RpcError("This operation is unavailable through the Grok CLI.", -32601)
 
-    async def start(self, session_id, inputs):
+    async def start(self, session_id, inputs, *, model=None, effort=None):
         if session_id in self.running:
             raise RpcError("This Grok session already has an active turn.", -32602)
         row = self.db.execute("SELECT * FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
@@ -179,16 +313,33 @@ class Grok:
         executable = self.executable()
         if not executable:
             raise RpcError("The Grok CLI executable is unavailable.", -32602)
-        model, effort = request["model"], request.get("effort")
+        if model is None:
+            model, effort = request["model"], request.get("effort")
         sandbox = SANDBOXES[agent["sandbox"]]
         args = ["--cwd", agent["cwd"], "--resume" if row["initialized"] else "--session-id", row["native_id"],
                 "--output-format", "streaming-messages-json", "--include-partial-messages",
                 "--permission-mode", "dontAsk", "--sandbox", sandbox]
+        selection = request.get("inherit") or {}
+        env = {**os.environ, "GROK_DISABLE_AUTOUPDATER": "1"}
+        if selection.get("instructions", True) is not True:
+            env.update(GROK_CLAUDE_AGENTS_ENABLED="0", GROK_CLAUDE_RULES_ENABLED="0")
+        if selection.get("skills", True) is not True or selection.get("plugins", True) is not True:
+            env["GROK_CLAUDE_SKILLS_ENABLED"] = "0"
+        if selection.get("memories", True) is not True:
+            args.append("--no-memory")
         if sandbox == "read-only":
             args.extend(("--tools", "read_file,grep,list_dir,glob", "--deny", "MCPTool(*)"))
         else:
-            for name in BRIDGE_NAMES:
-                args.extend(("--deny", f"MCPTool({name}__*)"))
+            try:
+                denied = await grok_mcp_denies(executable, agent["cwd"], selection.get("mcps", True))
+            except (OSError, ValueError, TimeoutError) as exc:
+                raise RpcError(f"Could not apply the requested Grok MCP selection: {exc}", -32602) from exc
+            if denied is None:
+                args.extend(("--deny", "MCPTool(*)"))
+                env["GROK_CLAUDE_MCPS_ENABLED"] = "0"
+            else:
+                for name in denied:
+                    args.extend(("--deny", f"MCPTool({name}__*)"))
         if model != "grok":
             args.extend(("--model", model))
         if effort:
@@ -204,13 +355,14 @@ class Grok:
             process = await asyncio.create_subprocess_exec(
                 executable, *args, "--prompt-file", str(path), cwd=agent["cwd"], stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024,
-                env={**os.environ, "GROK_DISABLE_AUTOUPDATER": "1"}, **detached_process_options())
+                env=env, **detached_process_options())
         except (OSError, asyncio.CancelledError) as exc:
             path.unlink(missing_ok=True)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise RpcError("Could not start the Grok CLI. Check the executable and workspace.", -32602) from exc
         events = GrokEvents(inputs[0]["text"])
+        events.inventory = {"reasoning_effort": effort} if effort else {}
         self.db.execute("INSERT INTO grok_turns VALUES (?,?,?,NULL,'inProgress',NULL)", (turn_id, session_id, now))
         self.db.execute("UPDATE grok_sessions SET updated_at=? WHERE id=?", (now, session_id))
         self.persist(session_id, turn_id, events)
@@ -219,11 +371,29 @@ class Grok:
         activity["turn_started_at"] = now
         self.service.activity.update(activity, {"phase": "working", "label": "Starting turn", "detail": "Grok CLI started"})
         stopped = asyncio.Event()
-        task = asyncio.create_task(self.consume(session_id, row["native_id"], turn, process, events, path, stopped))
+        task = asyncio.create_task(self.consume(session_id, row["native_id"], agent["cwd"], turn, process, events, path, stopped))
         self.running[session_id] = (turn_id, process, stopped, task)
         return {"turn": turn}
 
-    def persist(self, session_id, turn_id, events):
+    @staticmethod
+    def child_id(turn_id, call_id):
+        return PREFIX + str(uuid.uuid5(uuid.UUID(turn_id), call_id))
+
+    async def capture_media(self, events, cwd, turn_id):
+        for identity, images in events.media.items():
+            preview = {"type": "functionCallOutput", "output": images}
+            preview = await self.service.media.enrich(preview, cwd, f"grok:{turn_id}:{identity}")
+            events.put({**events.items[identity], **{key: preview[key] for key in ("images", "media_error") if key in preview}})
+        events.media.clear()
+        for call_id, child in events.children.items():
+            await self.capture_media(child, cwd, self.child_id(turn_id, call_id).removeprefix(PREFIX))
+
+    def persist(self, session_id, turn_id, events, *, root_id=None):
+        if root_id is None:
+            root_id = session_id
+        for call_id, child in events.children.items():
+            if child.pending() or events.status != "inProgress":
+                self.persist_child(session_id, turn_id, events, root_id, call_id, child)
         if events.dirty:
             self.db.executemany(
                 "INSERT INTO grok_items VALUES (?,?,?,?) ON CONFLICT(turn_id,id) DO UPDATE SET payload=excluded.payload",
@@ -234,18 +404,41 @@ class Grok:
         if events.initialized:
             self.db.execute("UPDATE grok_sessions SET initialized=1, inventory=? WHERE id=?",
                             (json.dumps(events.inventory, ensure_ascii=False), session_id))
+        if events.usage_dirty:
+            self.db.execute("INSERT INTO grok_context_usage VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload",
+                            (session_id, json.dumps(events.usage)))
+            events.usage_dirty = False
         self.db.commit()
+        events.status_dirty = False
         self.service.changed(session_id)
 
-    async def consume(self, session_id, native_id, turn, process, events, path, stopped):
+    def persist_child(self, parent_id, outer_turn, events, root_id, call_id, child):
+        identity = self.child_id(outer_turn, call_id)
+        turn_id = identity.removeprefix(PREFIX)
+        now = time.time()
+        self.db.execute("INSERT INTO grok_subagents VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                        (identity, root_id, parent_id, child.child_name, now))
+        completed = None if child.status == "inProgress" else now
+        self.db.execute("""
+            INSERT INTO grok_turns VALUES (?,?,?,?,?,NULL)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status, completed_at=COALESCE(completed_at, excluded.completed_at)
+        """, (turn_id, identity, now, completed, child.status))
+        marker = {"id": call_id + ":child", "type": "subAgentActivity", "agentThreadId": identity,
+                  "agentPath": child.child_name, "kind": "working" if child.status == "inProgress" else child.status}
+        if events.items.get(marker["id"]) != marker:
+            events.put(marker)
+        self.persist(identity, turn_id, child, root_id=root_id)
+
+    async def consume(self, session_id, native_id, cwd, turn, process, events, path, stopped):
         turn_id = turn["id"]
         error = None
         read = None
         published = time.monotonic()
+        saw_init = False
         try:
             while True:
                 read = read or asyncio.create_task(process.stdout.readline())
-                done, _ = await asyncio.wait((read,), timeout=0.3 if events.dirty else None)
+                done, _ = await asyncio.wait((read,), timeout=0.3 if events.pending() else None)
                 if done:
                     line = read.result()
                     read = None
@@ -261,9 +454,13 @@ class Grok:
                             error = "Grok returned another session ID. The response was not attached."
                             await self.terminate(process)
                             break
-                        if events.initialized:
+                        if events.initialized and not saw_init:
+                            saw_init = True
                             path.unlink(missing_ok=True)
-                if events.dirty and time.monotonic() - published >= .25:
+                            if effort := await asyncio.to_thread(recorded_effort, native_id, events.inventory.get("model")):
+                                events.inventory["reasoning_effort"] = effort
+                if events.pending() and time.monotonic() - published >= .25:
+                    await self.capture_media(events, cwd, turn_id)
                     self.persist(session_id, turn_id, events)
                     self.service.activity.hydrate(session_id, {**turn, "items": list(events.items.values())})
                     published = time.monotonic()
@@ -287,6 +484,7 @@ class Grok:
             path.unlink(missing_ok=True)
             status = "interrupted" if stopped.is_set() else "failed" if error else "completed"
             events.finish(status)
+            await self.capture_media(events, cwd, turn_id)
             now = time.time()
             self.db.execute("UPDATE grok_turns SET status=?,completed_at=?,error=? WHERE id=?",
                             (status, now, error if status == "failed" else None, turn_id))

@@ -67,5 +67,19 @@ test("an unavailable account stays unknown rather than showing a full allowance"
   fireEvent.click(await screen.findByRole("button", { name: /Codex plan usage: unavailable/ }));
   expect(screen.getByText("Plan usage is unavailable.")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+});
+
+
+test("shows both plans and opens the Grok weekly allowance independently", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => new Response(JSON.stringify(input.includes("provider=grok") ? {
+    provider: "grok", status: "available", plan_type: "Ultra", checked_at: Date.now() / 1000,
+    limits: [{ id: "grok", name: "Grok", primary: { used_percent: 17, window_minutes: 10080, resets_at: null }, secondary: null, credits: null }],
+    reset_credits: null,
+  } : { status: "unavailable", plan_type: null, limits: [], reset_credits: null }))));
+  render(<PlanUsage />);
+  expect(await screen.findByRole("button", { name: "Codex plan usage: unavailable" })).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Grok plan usage: 83% remaining" }));
+  expect(screen.getByRole("progressbar", { name: "Grok Weekly allowance" }).getAttribute("aria-valuenow")).toBe("83");
+  expect(screen.queryByText("Earned resets")).toBeNull();
 });

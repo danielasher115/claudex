@@ -7,6 +7,7 @@ export interface Session {
   can_send: boolean; reason: string | null; active_turn_id?: string | null; messages?: Delivery[];
   provider?: "codex" | "grok";
   can_steer?: boolean;
+  can_stop?: boolean;
   can_steer_queued?: boolean;
   effort?: string | null;
   next_turn_settings?: { model: string; effort: string | null } | null;

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .inheritance import validate_conversation
+from .launch_selection import select_context
 from .platform import local_path, quiet_process_options
 
 PORTABLE = {"model", "effortLevel", "language", "outputStyle", "permissions", "enabledPlugins"}
@@ -119,7 +120,7 @@ def merge_settings(base, extra):
     return combined
 
 
-def capture(cwd, home=None, codex_home=None, claude_home=None):
+def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None):
     explicit_home = home is not None
     cwd, home = local_path(cwd).resolve(), local_path(home or Path.home()).resolve()
     codex_root = local_path(codex_home or (home / ".codex" if explicit_home else os.environ.get("CODEX_HOME", home / ".codex"))).resolve()
@@ -342,6 +343,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
             result["memory_roots"].append(str(memory.resolve()))
             for path in _markdown_files(memory, result["warnings"], lambda path: allowed(path, [memory])):
                 add(path, "memories", roots=[memory])
+    plugin_roots = {}
     manifest = preflight(claude_root / "plugins/installed_plugins.json")
     if manifest is not None and manifest.is_file():
         text = read(manifest, roots=[claude_root / "plugins"])
@@ -356,6 +358,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
                         if root is not None:
                             root /= "skills"
                             skill_roots.append((root, [root]))
+                            plugin_roots[root.resolve()] = name
         except (OSError, ValueError, TypeError):
             result["warnings"].append("The enabled-plugin skill inventory could not be read")
     skill_paths = set()
@@ -394,9 +397,11 @@ def capture(cwd, home=None, codex_home=None, claude_home=None):
                     if line.strip():
                         lines.append(line.strip())
                 detail = " ".join(lines)
-            result["skills"].append({"name": name.group(1).strip().strip("\"'") if name else path.parent.name, "description": detail, "path": str(resolved)})
+            result["skills"].append({"name": name.group(1).strip().strip("\"'") if name else path.parent.name, "description": detail, "path": str(resolved),
+                                     **({"plugin": owner} if (owner := next((name for root, name in plugin_roots.items() if resolved.is_relative_to(root)), None)) else {})})
     result["unsupported_settings"] = sorted(set(result["unsupported_settings"]))
     result["warnings"] = list(dict.fromkeys(result["warnings"]))
+    result = select_context(result, selection)
     if len(render(result)) > 400_000:
         raise ValueError("The inherited context is too large. Supply a complete explicit context bundle, or deliberately choose inherit_context=false for a clean agent; nothing was truncated.")
     return result
@@ -491,11 +496,13 @@ def report_request(request):
                                    "runtime instructions can still apply.")
     if not enabled:
         handoff = "disabled"
-    elif result["caller_session_id"] and result["conversation_messages"]:
+    elif result["caller_session_id"] and (result["conversation_messages"] or (request.get("inherit") or {}).get("conversation") is False):
         handoff = "claude_session"
     else:
         handoff = "workspace"
     result.update(enabled=enabled, handoff=handoff, disabled_reason=reason)
+    if request.get("inherit"):
+        result["selection"] = request["inherit"]
     if reason:
         result["warnings"] = list(dict.fromkeys([*result["warnings"], reason]))
     return result

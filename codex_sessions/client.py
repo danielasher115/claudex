@@ -7,6 +7,7 @@ import httpx
 from .artifacts import MAX_FILE
 from .context import capture, merge
 from .delivery import resolve_send
+from .launch_selection import select_context, validate_selection
 from .platform import local_path
 
 
@@ -56,12 +57,14 @@ def call(method, params, port, data_dir):
         if method == "agents.launch" and not params.get("parent_id"):
             params["cwd"] = str(local_path(params.get("cwd") or Path.cwd()).resolve())
         if method == "agents.launch" and params.get("inherit_context", True) and not params.get("parent_id"):
+            selection = validate_selection(params.get("inherit", {}))
             supplied_context = params.get("context") or {}
             caller_cwd = str(local_path((supplied_context.get("caller") or {}).get("cwd") or Path.cwd()).resolve())
-            caller_context = capture(caller_cwd)
+            options = {"selection": selection} if selection else {}
+            caller_context = capture(caller_cwd, **options)
             if params.get("cwd") and Path(params["cwd"]).resolve() != Path(caller_cwd).resolve():
-                caller_context = merge(capture(params["cwd"]), caller_context)
-            params["context"] = merge(caller_context, supplied_context)
+                caller_context = merge(capture(params["cwd"], **options), caller_context)
+            params["context"] = select_context(merge(caller_context, supplied_context), selection)
         if method == "artifacts.put" and params.get("path"):
             params = file_payload(params.pop("path"), params)
         files = params.pop("files", [])

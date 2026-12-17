@@ -1,5 +1,6 @@
 """The MCP and native worker tool contracts."""
 
+from .launch_selection import selection_schema
 from .output import OBSERVATIONS, SELECTABLE_FIELDS
 
 PROPERTIES = {
@@ -13,6 +14,7 @@ PROPERTIES = {
     "files": {"type": "array", "items": {"type": "string"}, "description": "MCP/CLI only: local file paths to upload and prepare."},
     "parent_id": {"type": "string"}, "request_id": {"type": "string", "description": "UUID used to deduplicate a retried request."},
     "inherit_context": {"type": "boolean", "default": True, "description": "Default true. Codex is not a native Claude subagent: it does not automatically receive Claude's conversation, decisions, rules, memories or skills. Omit this field for ordinary delegation. A task brief, plan, second opinion or request for fresh eyes still uses inheritance. Set false only for a deliberately isolated launch without the Claude handoff. Children inherit this choice."},
+    "inherit": selection_schema(),
     "context": {"type": "object", "description": "Caller context export: instructions/memories source+text arrays, skills, settings, caller identity and a digest-checked public transcript reference for on-demand lookup. The installed Claude hook fills this automatically without preloading prior history. Explicit inline conversation messages are also supported."},
     "session_summary": {"type": "string", "description": "Optional extra handoff; a brief or plan does not replace inheritance of Claude's rules, memories, skills and decisions. Keep inherit_context enabled for ordinary delegation. Without the hook, supply current goals, decisions and constraints here."},
     "limits": {"type": "object", "properties": {"max_children": {"type": "integer", "minimum": 0, "maximum": 32}, "max_depth": {"type": "integer", "minimum": 0, "maximum": 8}}, "additionalProperties": False},
@@ -46,6 +48,9 @@ def tools(native=False):
     ]
     result = [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False}} for name, description, properties, required in operations]
     if not native:
+        result.append({"name": "account_usage", "description": "Read the local Codex and Grok plan quotas and reset times. Optionally select one provider. Read-only.",
+                       "inputSchema": {"type": "object", "properties": {"provider": {"type": "string", "enum": ["codex", "grok"]},
+                           "refresh": {"type": "boolean"}}, "additionalProperties": False}})
         result.append({"name": "agents_set_model",
                        "description": "Save a model or effort for subsequent Claudex turns on the same thread. The active turn continues. Switching may reprocess context and write a fresh prompt cache, increasing token usage. Use only when the user asks or retaining this thread is clearly more suitable than a fresh session.",
                        "inputSchema": {"type": "object", "properties": {**thread, "model": PROPERTIES["model"],
@@ -55,7 +60,7 @@ def tools(native=False):
                        "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"}, "message_id": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_transcript", "description": "Read a page of recorded agent history. Pass next_cursor as cursor to load older turns.",
                        "inputSchema": {"type": "object", "properties": {**thread, "cursor": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
-    reads = {"protocol_guide", "models_list", "agents_status", "agents_attach", "agents_wait", "agents_result", "agents_children", "agents_list", "agents_transcript", "artifacts_get"}
+    reads = {"account_usage", "protocol_guide", "models_list", "agents_status", "agents_attach", "agents_wait", "agents_result", "agents_children", "agents_list", "agents_transcript", "artifacts_get"}
     for tool in result:
         if tool["name"].replace("_", ".", 1) in OBSERVATIONS:
             tool["inputSchema"]["properties"].update({

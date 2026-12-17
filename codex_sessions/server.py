@@ -124,7 +124,7 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                     "args": ["-m", "codex_sessions", "mcp", "--data-dir", str(Path(data_dir).resolve())],
                     "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}}}}})
             if path == "/api/account/usage":
-                return JSONResponse(await service.account_usage.get(refresh=request.query_params.get("refresh") == "1"))
+                return JSONResponse(await service.plan_usage(request.query_params.get("provider", "codex"), refresh=request.query_params.get("refresh") == "1"))
             if path == "/api/models":
                 return JSONResponse(await service.protocol.dispatch("models.list", {"refresh": request.query_params.get("refresh") == "1"}))
             if request.method == "POST":
@@ -183,7 +183,8 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                 history = await service.page(session_id, compact=True)
                 session = await service.session(session_id)
                 rollout_path = service.known_threads.get(session_id, {}).get("path")
-                usage = await asyncio.to_thread(context_usage.get, session_id, rollout_path)
+                usage = (await service.grok.usage_for(session_id) if service.grok.owns(session_id)
+                         else await asyncio.to_thread(context_usage.get, session_id, rollout_path))
                 return JSONResponse({"session": session, "history": history, "children": service.display_children(session_id),
                                      "context_usage": usage})
             return JSONResponse(await service.session(session_id))

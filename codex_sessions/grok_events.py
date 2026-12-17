@@ -1,6 +1,11 @@
 """Project Grok's Messages stream into the dashboard conversation item format."""
 import json
 
+from .context_usage import snapshot
+
+
+DELEGATION_TOOLS = {"agent", "task", "spawn_subagent"}
+
 
 def tool_text(value):
     if isinstance(value, str):
@@ -10,6 +15,25 @@ def tool_text(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def prompt_usage(message, window=None):
+    usage = message.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    counts = {key: value for key, value in usage.items() if type(value) is int and value >= 0}
+    if "input_tokens" not in counts:
+        return None
+    cached = counts.get("cache_read_input_tokens", 0)
+    written = counts.get("cache_creation_input_tokens", 0)
+    full_input = counts["input_tokens"] + cached + written
+    if full_input <= 0:
+        return None
+    return snapshot({
+        "input_tokens": full_input, "cached_input_tokens": cached, "cache_write_input_tokens": written,
+        "output_tokens": counts.get("output_tokens", 0),
+        "total_tokens": full_input + counts.get("output_tokens", 0),
+    }, message.get("context_window") or window)
+
+
 class GrokEvents:
     def __init__(self, user_text):
         self.items = {"user": {"id": "user", "type": "userMessage", "content": [{"type": "text", "text": user_text}]}}
@@ -17,8 +41,15 @@ class GrokEvents:
         self.message = 0
         self.result = None
         self.inventory = {}
+        self.usage = None
+        self.usage_dirty = False
         self.initialized = False
         self.session_mismatch = False
+        self.children = {}
+        self.media = {}
+        self.status = "inProgress"
+        self.status_dirty = False
+        self.child_name = "Subagent"
 
     def put(self, item):
         self.items[item["id"]] = item
@@ -35,16 +66,23 @@ class GrokEvents:
             name = block["name"]
             arguments = block.get("input", {})
             item = {"id": block["id"], "type": "dynamicToolCall", "tool": name, "arguments": arguments, "status": "inProgress"}
-            if name in ("Bash", "run_terminal_cmd"):
+            if name in ("Bash", "run_terminal_cmd", "run_terminal_command"):
                 item.update(type="commandExecution", command=arguments.get("command", name), aggregatedOutput="")
             elif "__" in name:
                 item.update(type="mcpToolCall", server=name.split("__", 1)[0])
             self.put({**item, **{key: value for key, value in self.items.get(item["id"], {}).items()
                                 if key in ("result", "status", "contentItems")}})
 
+    def observe_usage(self, message):
+        usage = prompt_usage(message, self.inventory.get("context_window"))
+        if usage and usage != self.usage:
+            self.usage, self.usage_dirty = usage, True
+
     def partial(self, event):
         index = event.get("index", 0)
-        if event.get("type") == "content_block_start":
+        if event.get("type") == "message_start":
+            self.observe_usage(event.get("message") or {})
+        elif event.get("type") == "content_block_start":
             self.block(event["content_block"], index)
         elif event.get("type") == "content_block_delta":
             delta = event["delta"]
@@ -69,27 +107,54 @@ class GrokEvents:
         else:
             item["contentItems"] = [{"type": "inputText", "text": output}]
         self.put(item)
+        if isinstance(content, list):
+            images = [block["source"] for block in content if isinstance(block, dict) and block.get("type") == "image"
+                      and isinstance(block.get("source"), dict) and block["source"].get("type") == "base64"
+                      and isinstance(block["source"].get("data"), str)][:20]
+            if images:
+                self.media[item["id"]] = [{"type": "image", "data": image["data"], "mimeType": image.get("media_type") or "image/png"}
+                                          for image in images]
         path = item.get("arguments", {}).get("path") or item.get("arguments", {}).get("file_path")
         if (not failed and isinstance(path, str) and item.get("tool") in ("Read", "read_file")
                 and isinstance(content, list) and any(part.get("type") == "image" for part in content)
                 and path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))):
             self.put({"id": item["id"] + "-image", "type": "imageView", "path": path})
 
+    def owner(self, call_id):
+        if call_id in self.items:
+            return self
+        return next((owner for child in self.children.values() if (owner := child.owner(call_id))), None)
+
+    def child(self, call_id, owner):
+        if call_id not in owner.children:
+            tool = owner.items.get(call_id) or {}
+            arguments = tool.get("arguments") or {}
+            prompt = arguments.get("prompt") or arguments.get("task") or arguments.get("description") or "Delegated Grok task"
+            child = owner.children[call_id] = GrokEvents(str(prompt))
+            child.child_name = str(arguments.get("description") or arguments.get("name") or "Grok subagent")[:180]
+        return owner.children[call_id]
+
+    def pending(self):
+        return bool(self.dirty or self.status_dirty or self.usage_dirty or any(child.pending() for child in self.children.values()))
+
     def feed(self, event, session_id):
+        kind = event.get("type")
+        if (call_id := event.get("parent_tool_use_id")) and kind in ("assistant", "stream_event", "user"):
+            owner = self.owner(call_id) or self
+            self.child(call_id, owner).feed({**event, "parent_tool_use_id": None, "session_id": None}, session_id)
+            return
         observed = event.get("session_id")
         if observed and observed != session_id:
             self.session_mismatch = True
             return
-        kind = event.get("type")
-        if event.get("parent_tool_use_id") and kind in ("assistant", "stream_event"):
-            return
         if kind == "system" and event.get("subtype") == "init":
             self.initialized = observed == session_id
-            self.inventory = {key: event[key] for key in ("model", "skills", "tools", "mcp_servers") if key in event}
+            self.inventory.update({key: event[key] for key in ("model", "skills", "tools", "mcp_servers", "context_window", "reasoning_effort") if key in event})
         elif kind == "stream_event":
             self.partial(event["event"])
         elif kind == "assistant":
             message = event["message"]
+            self.observe_usage(message)
             for index, block in enumerate(message.get("content", [])):
                 self.block(block, index)
                 if block["type"] == "text" and message.get("stop_reason") == "end_turn":
@@ -100,8 +165,18 @@ class GrokEvents:
             for block in event["message"].get("content", []):
                 if block.get("type") == "tool_result":
                     self.tool_result(block)
+                    call_id = block.get("tool_use_id")
+                    tool = self.items.get(call_id) or {}
+                    if (tool.get("tool") or "").casefold() in DELEGATION_TOOLS:
+                        child = self.child(call_id, self)
+                        if len(child.items) == 1 and (output := tool_text(block.get("content", ""))):
+                            child.put({"id": "result", "type": "agentMessage", "text": output, "phase": "final_answer"})
+                        child.finish("failed" if block.get("is_error") else "completed")
         elif kind == "result":
             self.result = event
+            if self.usage is None and (usage := prompt_usage(event)):
+                usage["kind"] = "grok_turn"
+                self.usage, self.usage_dirty = usage, True
             final = [item for item in self.items.values() if item.get("phase") == "final_answer"]
             if not event.get("is_error") and event.get("result") and not final:
                 text = event["result"]
@@ -110,6 +185,11 @@ class GrokEvents:
                          {"id": "result", "type": "agentMessage", "text": text, "phase": "final_answer"})
 
     def finish(self, status):
+        self.status_dirty = self.status != status
+        self.status = status
+        for child in self.children.values():
+            if child.status == "inProgress":
+                child.finish(status)
         for item in tuple(self.items.values()):
             if item.get("status") == "inProgress":
                 self.put({**item, "status": "interrupted" if status == "interrupted" else "failed"})
