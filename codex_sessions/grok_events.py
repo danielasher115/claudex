@@ -5,13 +5,14 @@ from .context_usage import snapshot
 
 
 DELEGATION_TOOLS = {"agent", "task", "spawn_subagent"}
+MAX_STREAM_ARGUMENTS = 1024 * 1024
 
 
 def tool_text(value):
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        return "\n".join(part["text"] for part in value if part.get("type") == "text")
+        return "\n".join(part["text"] for part in value if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -39,6 +40,10 @@ class GrokEvents:
         self.items = {"user": {"id": "user", "type": "userMessage", "content": [{"type": "text", "text": user_text}]}}
         self.dirty = dict.fromkeys(self.items)
         self.message = 0
+        self.partial_message = False
+        self.blocks = {}
+        self.tool_args = {}
+        self.response_usage = {}
         self.result = None
         self.inventory = {}
         self.usage = None
@@ -60,8 +65,10 @@ class GrokEvents:
         identity = f"message-{self.message}-{index}"
         if kind == "text":
             self.put({"id": identity, "type": "agentMessage", "text": block.get("text", ""), "phase": "commentary"})
+            return identity
         elif kind == "thinking":
             self.put({"id": identity, "type": "reasoning", "summary": [], "content": [block.get("thinking", "")]})
+            return identity
         elif kind in ("tool_use", "server_tool_use"):
             name = block["name"]
             arguments = block.get("input", {})
@@ -71,26 +78,89 @@ class GrokEvents:
             elif "__" in name:
                 item.update(type="mcpToolCall", server=name.split("__", 1)[0])
             self.put({**item, **{key: value for key, value in self.items.get(item["id"], {}).items()
-                                if key in ("result", "status", "contentItems")}})
+                                if key in ("result", "status", "contentItems", "aggregatedOutput")}})
+            return item["id"]
 
     def observe_usage(self, message):
         usage = prompt_usage(message, self.inventory.get("context_window"))
         if usage and usage != self.usage:
             self.usage, self.usage_dirty = usage, True
 
+    def finish_message(self):
+        self.message += 1
+        self.partial_message = False
+        self.blocks.clear()
+        self.tool_args.clear()
+        self.response_usage.clear()
+
+    def finish_arguments(self, index):
+        fragments = self.tool_args.pop(index, None)
+        item = self.items.get(self.blocks.get(index))
+        if not fragments or not item:
+            return
+        try:
+            arguments = json.loads(fragments)
+        except ValueError:
+            return
+        if not isinstance(arguments, dict):
+            return
+        updated = {**item, "arguments": arguments}
+        if item["type"] == "commandExecution" and isinstance(arguments.get("command"), str):
+            updated["command"] = arguments["command"]
+        self.put(updated)
+
     def partial(self, event):
-        index = event.get("index", 0)
-        if event.get("type") == "message_start":
-            self.observe_usage(event.get("message") or {})
-        elif event.get("type") == "content_block_start":
-            self.block(event["content_block"], index)
-        elif event.get("type") == "content_block_delta":
+        kind, index = event.get("type"), event.get("index", 0)
+        if kind == "message_start":
+            if self.partial_message:
+                self.finish_message()
+            self.partial_message = True
+            message = event.get("message") or {}
+            usage = message.get("usage")
+            if isinstance(usage, dict):
+                self.response_usage.update(usage)
+            self.observe_usage(message)
+        elif kind == "content_block_start":
+            self.partial_message = True
+            self.blocks[index] = self.block(event["content_block"], index)
+        elif kind == "content_block_delta":
             delta = event["delta"]
-            item = self.items.get(f"message-{self.message}-{index}")
-            if item and delta.get("type") == "text_delta" and item["type"] == "agentMessage":
+            item = self.items.get(self.blocks.get(index))
+            if not item:
+                return
+            if delta.get("type") == "text_delta" and item["type"] == "agentMessage":
                 self.put({**item, "text": item["text"] + delta.get("text", "")})
-            elif item and delta.get("type") == "thinking_delta" and item["type"] == "reasoning":
+            elif delta.get("type") == "thinking_delta" and item["type"] == "reasoning":
                 self.put({**item, "content": [item["content"][0] + delta.get("thinking", "")]})
+            elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                fragments = self.tool_args.get(index, "")
+                part = delta["partial_json"]
+                if fragments is not None:
+                    self.tool_args[index] = fragments + part if len(fragments) + len(part) <= MAX_STREAM_ARGUMENTS else None
+        elif kind == "content_block_stop":
+            self.finish_arguments(index)
+        elif kind == "message_delta" and isinstance(event.get("usage"), dict):
+            self.response_usage.update(event["usage"])
+            self.observe_usage({"usage": self.response_usage})
+        elif kind == "message_stop":
+            for index in tuple(self.tool_args):
+                self.finish_arguments(index)
+            # The completed assistant frame follows this envelope and reconciles the same items.
+
+    def observe_result_usage(self, event):
+        models = event.get("modelUsage")
+        model = self.inventory.get("model")
+        row = models.get(model) if isinstance(models, dict) and model else None
+        if row is None and isinstance(models, dict) and len(models) == 1:
+            row = next(iter(models.values()))
+        window = row.get("contextWindow") if isinstance(row, dict) else None
+        window = window if type(window) is int and window > 0 else None
+        if self.usage is None and (usage := prompt_usage(event, window)):
+            usage["kind"] = "grok_turn"
+            self.usage, self.usage_dirty = usage, True
+        elif self.usage and window and self.usage.get("model_context_window") != window:
+            self.usage = {**self.usage, "model_context_window": window}
+            self.usage_dirty = True
 
     def tool_result(self, block):
         item = self.items.get(block.get("tool_use_id"))
@@ -150,6 +220,9 @@ class GrokEvents:
         if kind == "system" and event.get("subtype") == "init":
             self.initialized = observed == session_id
             self.inventory.update({key: event[key] for key in ("model", "skills", "tools", "mcp_servers", "context_window", "reasoning_effort") if key in event})
+        elif kind == "system" and event.get("subtype") == "compact_boundary":
+            identity = event.get("uuid") or f"compaction-{len(self.items)}"
+            self.put({"id": identity, "type": "contextCompaction"})
         elif kind == "stream_event":
             self.partial(event["event"])
         elif kind == "assistant":
@@ -160,7 +233,7 @@ class GrokEvents:
                 if block["type"] == "text" and message.get("stop_reason") == "end_turn":
                     item = self.items[f"message-{self.message}-{index}"]
                     self.put({**item, "phase": "final_answer"})
-            self.message += 1
+            self.finish_message()
         elif kind == "user":
             for block in event["message"].get("content", []):
                 if block.get("type") == "tool_result":
@@ -174,9 +247,7 @@ class GrokEvents:
                         child.finish("failed" if block.get("is_error") else "completed")
         elif kind == "result":
             self.result = event
-            if self.usage is None and (usage := prompt_usage(event)):
-                usage["kind"] = "grok_turn"
-                self.usage, self.usage_dirty = usage, True
+            self.observe_result_usage(event)
             final = [item for item in self.items.values() if item.get("phase") == "final_answer"]
             if not event.get("is_error") and event.get("result") and not final:
                 text = event["result"]

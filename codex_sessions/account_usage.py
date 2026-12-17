@@ -162,20 +162,35 @@ def grok_snapshot(payload):
     limits = [{'id': 'grok', 'name': 'Grok', 'primary': {
         'used_percent': used, 'window_minutes': minutes, 'resets_at': reset_at, 'period': period,
     }, 'secondary': None, 'credits': None}] if used is not None and 0 <= used <= 100 else []
-    return {'provider': 'grok', 'status': 'available' if limits else 'unavailable', 'plan_type': text(payload.get('plan')),
+    return {'provider': 'grok', 'connection': 'connected',
+            'status': 'available' if limits else 'unavailable', 'plan_type': text(payload.get('plan')),
             'limits': limits, 'reset_credits': None, 'checked_at': time.time()}
 
 
 class GrokAccountUsage(AccountUsage):
     provider_name = 'Grok'
-    read_timeout = 17
+    read_timeout = 21
 
     async def read(self):
+        unavailable = {'provider': 'grok', 'status': 'unavailable', 'plan_type': None, 'limits': [], 'reset_credits': None}
         executable = self.service.grok.executable()
         if not executable:
-            return {'status': 'unavailable', 'plan_type': None, 'limits': [], 'reset_credits': None,
-                    'message': 'Install and sign in to Grok CLI to see plan usage.'}
-        return grok_snapshot(await grok_json(executable, "usage", "--json"))
+            return {**unavailable, 'connection': 'missing', 'message': 'Install and sign in to Grok CLI to see plan usage.'}
+        try:
+            return grok_snapshot(await grok_json(executable, "usage", "--json"))
+        except (OSError, ValueError, TimeoutError):
+            pass
+        try:
+            async with asyncio.timeout(5):
+                account = await grok_json(executable, "whoami", "--format", "json")
+        except (OSError, ValueError, TimeoutError):
+            account = {}
+        authenticated = account.get("isAuthenticated") if isinstance(account, dict) else None
+        if authenticated is True:
+            return {**unavailable, 'connection': 'connected', 'message': 'This Grok account did not report plan usage.'}
+        if authenticated is False:
+            return {**unavailable, 'connection': 'sign-in-required', 'message': 'Sign in through the local Grok CLI.'}
+        return {**unavailable, 'connection': 'unknown', 'message': 'Grok CLI status could not be checked.'}
 
 
 def compact_usage(data):

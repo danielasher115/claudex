@@ -9,7 +9,7 @@ import { Select } from "./components/Select";
 import { Models } from "./components/Models";
 import { ActivityLine } from "./components/Activity";
 import { useSessionFeed } from "./useSessionFeed";
-import { PlanUsage } from "./components/PlanUsage";
+import { PlanUsage, type GrokConnection } from "./components/PlanUsage";
 
 function saved<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; } catch { return fallback; }
@@ -17,6 +17,7 @@ function saved<T>(key: string, fallback: T): T {
 
 export function App() {
   const { snapshot, error, refresh } = useSessionFeed();
+  const [grokConnection, setGrokConnection] = useState<GrokConnection>("checking");
   const [selected, setSelected] = useState<string | null>(() => location.pathname.match(/^\/sessions\/(.+)$/)?.[1] ?? null);
   const [query, setQuery] = useState("");
   const [source, setSource] = useState(() => localStorage.getItem("session-source") ?? "claude");
@@ -127,15 +128,18 @@ export function App() {
         </>}
         {snapshot && !shown.length && <div className="px-4 py-8 text-center"><Search className="mx-auto mb-3 size-5 text-faint" /><p className="text-sm font-medium">No matching sessions</p><p className="mt-1 text-xs leading-relaxed text-faint">Try another search or change your filters.</p>{(query || status || workspace) && <button className="mt-3 text-xs underline underline-offset-4" onClick={clear}>Clear filters</button>}</div>}
       </nav>
-      <PlanUsage />
-      <div className="sidebar-footer"><button className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => setDialog("setup")} title="Connection and Claude setup"><span className={`size-1.5 shrink-0 rounded-full ${snapshot?.connection.connected ? "bg-emerald-500" : "bg-amber-500"}`} /><div className="min-w-0"><div className="truncate text-xs font-medium">{snapshot?.connection.connected ? "Local Codex connected" : "Codex disconnected"}</div><div className="mt-0.5 truncate text-[10px] text-faint">Connection details</div></div></button><button className="icon-button" title="Models and Claude task tiers" aria-label="Models and Claude task tiers" onClick={() => setDialog("models")}><Cpu className="size-3.5" /></button><button className="icon-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onClick={() => setDialog("help")}><CircleHelp className="size-3.5" /></button><button className="icon-button" title="Connection and setup" aria-label="Connection and setup" onClick={() => setDialog("setup")}><Settings2 className="size-3.5" /></button></div>
+      <PlanUsage onGrokConnection={setGrokConnection} />
+      <div className="sidebar-footer"><button className="flex min-w-0 flex-1 flex-col gap-1 text-left" onClick={() => setDialog("setup")} title="Connection and Claude setup">
+        <ConnectionLine label={snapshot?.connection.connected ? "Local Codex connected" : snapshot ? "Codex disconnected" : "Checking Codex"} state={snapshot?.connection.connected ? "connected" : snapshot ? "unknown" : "checking"} />
+        <ConnectionLine label={grokStatus[grokConnection]} state={grokConnection} />
+      </button><button className="icon-button" title="Models and Claude task tiers" aria-label="Models and Claude task tiers" onClick={() => setDialog("models")}><Cpu className="size-3.5" /></button><button className="icon-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onClick={() => setDialog("help")}><CircleHelp className="size-3.5" /></button><button className="icon-button" title="Connection and setup" aria-label="Connection and setup" onClick={() => setDialog("setup")}><Settings2 className="size-3.5" /></button></div>
     </aside>
     <main className="flex min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3 md:hidden"><button aria-label="Open sidebar" onClick={() => setMobile(true)}><Menu className="size-5" /></button><img src="/assets/favicon.svg" alt="" className="size-5" /><span className="text-sm font-semibold">Claudex</span></div>
       {error && <div role="status" className="flex items-center gap-2 border-b border-line bg-code px-5 py-2 text-xs text-muted"><Unplug className="size-3.5" />{error}<button className="ml-auto underline underline-offset-2" onClick={() => void refresh()}>Retry</button></div>}
       {selected ? <SessionWorkspace key={selected} sessions={sessions} id={selected} summary={sessions.find(s => s.id === selected)} connected={snapshot?.connection.connected} onChange={refresh} pinned={pins.includes(selected)} togglePin={() => togglePin(selected)} select={go} launchChild={() => { setLaunchParent(sessions.find(s => s.id === selected)); setDialog("launch"); }} /> : <Overview sessions={shown} loading={!snapshot} onSelect={go} connection={snapshot?.connection} setup={() => setDialog("setup")} archived={archived} setArchived={setArchived} filtered={Boolean(query || status || workspace)} clear={clear} />}
     </main>
-    {dialog === "setup" && <Setup connection={snapshot?.connection} close={() => setDialog(null)} />}
+    {dialog === "setup" && <Setup connection={snapshot?.connection} grokConnection={grokConnection} close={() => setDialog(null)} />}
     {dialog === "launch" && <Launch parent={launchParent} close={() => setDialog(null)} launched={id => { setDialog(null); void refresh(); go(id); }} />}
     {dialog === "models" && <Models close={() => setDialog(null)} />}
     {dialog === "help" && <Dialog title="Keyboard shortcuts" close={() => setDialog(null)}><div className="space-y-4 p-6">{[["Search sessions", "Ctrl / Cmd K"], ["Search this conversation", "Ctrl / Cmd F"], ["Previous / next session", "Alt ↑ / ↓"], ["Go to overview", "Alt H"], ["Send message", "Enter"], ["New line", "Shift Enter"], ["Close search or dialog", "Esc"], ["Next / previous panel tab", "Alt PgDn / PgUp"], ["Close panel tab", "Alt W"], ["Reopen closed panel tab", "Alt Shift T"], ["Select panel tab", "Alt 1-9"], ["Reorder panel tab", "Alt Shift PgUp / PgDn"], ["Open panel menu", "Alt T"]].map(([name, shortcut]) => <div key={name} className="flex items-center justify-between gap-8 text-sm"><span className="text-muted">{name}</span><kbd className="shortcut">{shortcut}</kbd></div>)}</div></Dialog>}
@@ -165,9 +169,19 @@ function Overview({ sessions, loading, onSelect, connection, setup, archived, se
   </div></div>;
 }
 
-function Setup({ connection, close }: { connection?: Snapshot["connection"]; close: () => void }) {
+const grokStatus: Record<GrokConnection, string> = {
+  checking: "Checking Grok CLI", connected: "Local Grok connected", missing: "Grok CLI missing",
+  "sign-in-required": "Grok sign-in required", unknown: "Grok status unavailable",
+};
+
+function ConnectionLine({ label, state }: { label: string; state: GrokConnection }) {
+  const color = state === "connected" ? "bg-emerald-500" : state === "checking" ? "bg-faint" : "bg-amber-500";
+  return <span className="flex min-w-0 items-center gap-2 text-[11px] font-medium"><span aria-hidden className={`size-1.5 shrink-0 rounded-full ${color}`} /><span className="truncate">{label}</span></span>;
+}
+
+function Setup({ connection, grokConnection, close }: { connection?: Snapshot["connection"]; grokConnection: GrokConnection; close: () => void }) {
   const [config, setConfig] = useState("");
   const [error, setError] = useState("");
   useEffect(() => { api<{ config: unknown }>("/api/setup").then(data => setConfig(JSON.stringify(data.config, null, 2))).catch(e => setError(e.message)); }, []);
-  return <Dialog title="Connect Claude Code" close={close}><div className="space-y-5 p-6"><p className="text-sm leading-relaxed text-muted">Give Claude a shared place to launch Codex agents. New sessions appear here with live history, queued messages and steering.</p><div className="rounded-lg border border-line bg-code p-3"><div className="mb-2 flex items-center gap-2 text-xs font-medium"><span className={`size-1.5 rounded-full ${connection?.connected ? "bg-emerald-500" : "bg-amber-500"}`} />{connection?.connected ? "Connected to your local Codex daemon" : "Codex daemon is disconnected"}</div><p className="break-all font-mono text-[11px] text-faint">{connection?.home}</p>{connection?.error && <p className="mt-2 break-words text-xs text-muted">{connection.error}</p>}</div><div><h3 className="mb-2 text-sm font-medium">1. Add this MCP configuration in Claude Code</h3><div className="relative rounded-lg border border-line bg-code"><div className="absolute right-2 top-2"><CopyButton text={config} label="Copy Claude configuration" /></div><pre className="max-h-64 overflow-auto p-4 pr-12 font-mono text-[11px] leading-relaxed">{config || error || "Loading configuration..."}</pre></div></div><div><h3 className="text-sm font-medium">2. Reconnect the Claudex MCP server in Claude</h3><p className="mt-1.5 text-xs leading-relaxed text-muted">Keep this dashboard running, then reconnect the MCP server or restart Claude Code. Your next Codex agent will appear under From Claude.</p></div><p className="text-[11px] leading-relaxed text-faint">Existing sessions are already discoverable. Sessions owned by an older, separate process can be read here; live messaging requires the shared connection.</p></div></Dialog>;
+  return <Dialog title="Connect Claude Code" close={close}><div className="space-y-5 p-6"><p className="text-sm leading-relaxed text-muted">Give Claude a shared place to launch local Codex and Grok agents and inspect their sessions.</p><div className="rounded-lg border border-line bg-code p-3"><div className="mb-2 flex items-center gap-2 text-xs font-medium"><span className={`size-1.5 rounded-full ${connection?.connected ? "bg-emerald-500" : "bg-amber-500"}`} />{connection?.connected ? "Connected to your local Codex daemon" : "Codex daemon is disconnected"}</div><p className="break-all font-mono text-[11px] text-faint">{connection?.home}</p>{connection?.error && <p className="mt-2 break-words text-xs text-muted">{connection.error}</p>}</div><div className="rounded-lg border border-line bg-code p-3"><ConnectionLine label={grokStatus[grokConnection]} state={grokConnection} /><p className="mt-1.5 text-[11px] text-faint">Uses the Grok CLI and its sign-in in the Claudex environment.</p></div><div><h3 className="mb-2 text-sm font-medium">1. Add this MCP configuration in Claude Code</h3><div className="relative rounded-lg border border-line bg-code"><div className="absolute right-2 top-2"><CopyButton text={config} label="Copy Claude configuration" /></div><pre className="max-h-64 overflow-auto p-4 pr-12 font-mono text-[11px] leading-relaxed">{config || error || "Loading configuration..."}</pre></div></div><div><h3 className="text-sm font-medium">2. Reconnect the Claudex MCP server in Claude</h3><p className="mt-1.5 text-xs leading-relaxed text-muted">Keep this dashboard running, then reconnect the MCP server or restart Claude Code. New agents appear in the session list.</p></div><p className="text-[11px] leading-relaxed text-faint">Existing sessions are already discoverable. Sessions owned by an older, separate process can be read here; live messaging requires the shared connection.</p></div></Dialog>;
 }

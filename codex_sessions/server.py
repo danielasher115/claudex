@@ -16,7 +16,7 @@ from starlette.staticfiles import StaticFiles
 from .gateway import Gateway
 from .rpc import RpcError
 from .file_links import FileLinkError
-from .context_usage import ContextUsage
+from .context_usage import ContextUsage, pending_grok_usage
 from .account_usage import AccountUsageError
 from .session_stream import session_events
 
@@ -183,8 +183,12 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                 history = await service.page(session_id, compact=True)
                 session = await service.session(session_id)
                 rollout_path = service.known_threads.get(session_id, {}).get("path")
-                usage = (await service.grok.usage_for(session_id) if service.grok.owns(session_id)
-                         else await asyncio.to_thread(context_usage.get, session_id, rollout_path))
+                if service.grok.owns(session_id):
+                    usage = await service.grok.usage_for(session_id)
+                    if usage is None and session["status"] == "active":
+                        usage = pending_grok_usage(history["items"])
+                else:
+                    usage = await asyncio.to_thread(context_usage.get, session_id, rollout_path)
                 return JSONResponse({"session": session, "history": history, "children": service.display_children(session_id),
                                      "context_usage": usage})
             return JSONResponse(await service.session(session_id))

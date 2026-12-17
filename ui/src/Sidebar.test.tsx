@@ -168,3 +168,13 @@ test("running sidebar rows show elapsed time while saved rows show their last up
   expect(active.getByText("codex").title).toMatch(/^Last updated /);
   expect(within(navigation.getByRole("button", { name: /Run newest/ })).getByText("1h ago")).toBeTruthy();
 });
+
+
+test("the footer reports Grok sign-in alongside the Codex connection", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("provider=grok")
+    ? { provider: "grok", status: "unavailable", connection: "connected" }
+    : { status: "unavailable" }))));
+  render(<App />); publish();
+  expect(screen.getByText("Local Codex connected")).toBeTruthy();
+  expect(await screen.findByText("Local Grok connected")).toBeTruthy();
+});

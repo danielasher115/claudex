@@ -19,6 +19,18 @@ def snapshot(last, window):
     return {'last': last, 'model_context_window': window if type(window) is int and window > 0 else None}
 
 
+def pending_grok_usage(items):
+    """Size the recent visible messages while Grok has no native count to report."""
+    characters = 0
+    for item in items:
+        if item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
+            characters += len(item["text"])
+        elif item.get("type") == "userMessage":
+            characters += sum(len(part["text"]) for part in (item.get("content") or [])
+                              if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
+    return {"kind": "grok_pending", "estimated_tokens": max(1, round(characters / 4)) if characters else None}
+
+
 class ContextUsage:
     def __init__(self, history, live):
         self.history = history

@@ -652,3 +652,26 @@ test("an automatic history failure waits for retry instead of repeating the requ
   expect(await screen.findByText("Earlier prompt")).toBeTruthy();
   expect(attempts).toBe(2);
 });
+
+
+test("Grok shows pending native usage and a labeled recent-message estimate", async () => {
+  session = { ...session, provider: "grok", status: "active", active_turn_id: "turn", can_steer: false };
+  contextUsage = { kind: "grok_pending", estimated_tokens: 1234 };
+  await open();
+  fireEvent.mouseEnter(screen.getByRole("img", { name: "Context window" }));
+  const tooltip = screen.getByRole("tooltip");
+  expect(tooltip.textContent).toContain("Waiting for Grok to report usage");
+  expect(tooltip.textContent).toContain("About 1,234 tokens in recent visible messages");
+  expect(screen.queryByRole("meter", { name: "Context window" })).toBeNull();
+});
+
+test("Grok turn totals do not fill the context meter", async () => {
+  session = { ...session, provider: "grok" };
+  contextUsage = { kind: "grok_turn", last: { total_tokens: 476897 }, model_context_window: 256000 };
+  await open();
+  fireEvent.mouseEnter(screen.getByRole("img", { name: "Context window" }));
+  const tooltip = screen.getByRole("tooltip");
+  expect(tooltip.textContent).toContain("476,897 tokens · Latest turn total");
+  expect(tooltip.textContent).toContain("256,000 token model window");
+  expect(screen.queryByRole("meter", { name: "Context window" })).toBeNull();
+});

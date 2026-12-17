@@ -4,10 +4,12 @@ import { api } from "../api";
 import { Dialog, Loading } from "./shared";
 
 type Provider = "codex" | "grok";
+export type GrokConnection = "checking" | "connected" | "missing" | "sign-in-required" | "unknown";
 const providers = [["codex", "Codex"], ["grok", "Grok"]] as const;
 interface Window { used_percent: number; window_minutes: number | null; resets_at: number | null; period?: string | null }
 interface Usage {
   provider?: Provider;
+  connection?: GrokConnection;
   status: "available" | "unavailable"; plan_type: string | null; checked_at: number; message?: string;
   limits: { id: string; name: string; primary: Window | null; secondary: Window | null; credits: { has_credits: boolean; unlimited: boolean; balance: string | null } | null }[];
   reset_credits: { available_count: number; credits: { id: string; title: string | null; expires_at: number | null }[] | null } | null;
@@ -41,7 +43,7 @@ function remainingQuota(usage?: Usage) {
   return windows.length ? remainingPercent(Math.max(...windows.map(window => window.used_percent))) : null;
 }
 
-export function PlanUsage() {
+export function PlanUsage({ onGrokConnection }: { onGrokConnection?: (status: GrokConnection) => void }) {
   const [usageByProvider, setUsage] = useState<Partial<Record<Provider, Usage>>>({});
   const [open, setOpen] = useState<Provider | null>(null);
   const usage = usageByProvider[open ?? "codex"];
@@ -74,7 +76,10 @@ export function PlanUsage() {
           data = { status: "unavailable", plan_type: null, checked_at: Date.now() / 1000,
             limits: [], reset_credits: null, message: "Plan usage could not be checked. Try refreshing." };
         }
-        if (!signal?.aborted && current === version.current) setUsage(values => ({ ...values, [id]: data }));
+        if (!signal?.aborted && current === version.current) {
+          setUsage(values => ({ ...values, [id]: data }));
+          if (id === "grok") onGrokConnection?.(data.connection ?? (data.provider === "grok" && data.status === "available" ? "connected" : "unknown"));
+        }
       }));
     } finally {
       if (!signal?.aborted && current === version.current) setRefreshing(false);

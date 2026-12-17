@@ -292,3 +292,20 @@ def test_grok_native_quota_and_read_only_mcp_snapshots(tmp_path, monkeypatch):
     assert reply["codex"]["earned_resets"] == 3 and reply["grok"]["plan_type"] == "Ultra"
     assert "private" not in json.dumps(reply)
     assert "earned-1" not in json.dumps(reply)
+
+
+def test_grok_connection_is_independent_of_plan_quota(monkeypatch):
+    from codex_sessions.account_usage import GrokAccountUsage
+
+    async def fake_cli(executable, *args):
+        if args == ("usage", "--json"):
+            raise ValueError("No subscription allowance")
+        assert args == ("whoami", "--format", "json")
+        return {"isAuthenticated": True, "userInfo": {"email": "private@example.test"}}
+
+    monkeypatch.setattr("codex_sessions.account_usage.grok_json", fake_cli)
+    usage = GrokAccountUsage(SimpleNamespace(grok=SimpleNamespace(executable=lambda: "grok")))
+    result = asyncio.run(usage.get())
+    assert result["connection"] == "connected"
+    assert result["status"] == "unavailable"
+    assert "private" not in json.dumps(result)

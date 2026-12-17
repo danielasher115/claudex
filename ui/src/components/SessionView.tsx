@@ -21,7 +21,7 @@ const EARLIER_THRESHOLD = 160;
 const INITIAL_HISTORY_PAGES = 8;
 
 interface PendingRequest { id: string; text: string; mode: string; attachments?: string[] }
-interface ContextUsage { last?: { total_tokens?: number; input_tokens?: number }; model_context_window?: number | null; kind?: "grok_turn" }
+interface ContextUsage { last?: { total_tokens?: number; input_tokens?: number }; model_context_window?: number | null; kind?: "grok_turn" | "grok_pending"; estimated_tokens?: number | null }
 function pendingRequest(id: string): PendingRequest | null {
   try { return JSON.parse(localStorage.getItem(`pending:${id}`) ?? "null"); } catch { return null; }
 }
@@ -475,12 +475,12 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
         {session?.status === "active" && session.can_stop !== false && !draft.trim() && !attachments.files.length ? <button aria-label="Stop agent from composer" title="Stop this agent" disabled={stopping} onClick={() => void stop()} className="send-button"><Square className="size-3 fill-current" /></button> : <button aria-label={deliveryMode === "steer" ? "Steer Codex" : "Queue message"} title={canSend ? "Send (Enter)" : deliveryMode === "steer" ? "Waiting for the active turn" : "This session is not connected"} disabled={!canSend || (!draft.trim() && !attachments.files.length) || sending || attachments.uploading > 0} onClick={() => void send()} className="send-button">{sending ? <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" /> : <ArrowUp className="size-4" />}</button>}
       </div>
       </div>
-      <div className="mt-2 flex items-center gap-2"><ContextWindow usage={contextUsage} />{canSteer ? <Select label="Delivery mode" value={mode} onChange={value => { setMode(value); setSendError(""); }} className="!border-transparent !bg-transparent !py-1 !text-[11px]" options={[{ value: "steer", label: "Steer now" }, { value: "queue", label: "After current work" }]} /> : <span className="px-2 text-[11px] text-faint">After current work</span>}<p className="min-w-0 flex-1 text-center text-[11px] text-faint">Enter sends · Shift + Enter adds a new line</p><span className="hidden shrink-0 text-[10px] text-faint sm:inline">Draft saved</span></div>
+      <div className="mt-2 flex items-center gap-2"><ContextWindow usage={contextUsage} awaitingGrokUsage={session?.provider === "grok" && session.status === "active"} />{canSteer ? <Select label="Delivery mode" value={mode} onChange={value => { setMode(value); setSendError(""); }} className="!border-transparent !bg-transparent !py-1 !text-[11px]" options={[{ value: "steer", label: "Steer now" }, { value: "queue", label: "After current work" }]} /> : <span className="px-2 text-[11px] text-faint">After current work</span>}<p className="min-w-0 flex-1 text-center text-[11px] text-faint">Enter sends · Shift + Enter adds a new line</p><span className="hidden shrink-0 text-[10px] text-faint sm:inline">Draft saved</span></div>
     </div></div>
   </>;
 }
 
-function ContextWindow({ usage }: { usage: ContextUsage | null }) {
+function ContextWindow({ usage, awaitingGrokUsage }: { usage: ContextUsage | null; awaitingGrokUsage: boolean }) {
   const tooltipId = useId();
   const trigger = useRef<HTMLDivElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
@@ -489,10 +489,13 @@ function ContextWindow({ usage }: { usage: ContextUsage | null }) {
   const open = hovered || focused;
   const used = usage?.last?.total_tokens ?? usage?.last?.input_tokens;
   const window = usage?.model_context_window;
-  const known = typeof used === "number" && Number.isFinite(used) && used >= 0 && typeof window === "number" && Number.isFinite(window) && window > 0;
+  const pending = usage?.kind === "grok_pending" || (!usage && awaitingGrokUsage);
+  const aggregate = usage?.kind === "grok_turn";
+  const labelWindow = typeof window === "number" && Number.isFinite(window) && window > 0;
+  const known = !aggregate && typeof used === "number" && Number.isFinite(used) && used >= 0 && labelWindow;
   const percent = known ? Math.round(used / window * 100) : null;
-  const label = known ? `${used.toLocaleString()} / ${window.toLocaleString()} tokens used`
-    : typeof used === "number" ? `${used.toLocaleString()} tokens · ${usage?.kind === "grok_turn" ? "Latest turn total" : "Window size unreported"}`
+  const label = pending ? "Waiting for Grok to report usage" : known ? `${used.toLocaleString()} / ${window.toLocaleString()} tokens used`
+    : typeof used === "number" ? `${used.toLocaleString()} tokens · ${aggregate ? "Latest turn total" : "Window size unreported"}`
       : "Context usage has not been recorded";
   useLayoutEffect(() => {
     if (!open) return;
@@ -512,7 +515,7 @@ function ContextWindow({ usage }: { usage: ContextUsage | null }) {
   }, [open, label, percent]);
   return <><div ref={trigger} tabIndex={0} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} role={known ? "meter" : "img"} aria-label="Context window" aria-valuemin={known ? 0 : undefined} aria-valuemax={known ? 100 : undefined} aria-valuenow={percent === null ? undefined : Math.min(100, percent)} aria-valuetext={known ? label : undefined} aria-describedby={tooltipId} className="relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint outline-none focus-visible:ring-2 focus-visible:ring-faint">
     <svg className="size-[18px] -rotate-90" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="2.5" className="opacity-25" />{percent !== null && <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="2.5" pathLength="100" strokeDasharray={`${Math.min(100, percent)} 100`} strokeLinecap="round" />}</svg>
-  </div>{createPortal(<div ref={tooltip} id={tooltipId} role="tooltip" className={`context-tooltip pointer-events-none fixed z-50 w-64 rounded-2xl border border-line bg-panel px-4 py-3 text-center text-xs leading-6 text-ink shadow-xl transition-opacity ${open ? "opacity-100" : "opacity-0"}`}><p className="text-faint">{usage?.kind === "grok_turn" ? "Grok token usage" : "Context window"}</p>{percent !== null && <p className="text-muted">{percent}% full</p>}<p>{label}</p>{typeof used === "number" && <p className="mt-1 text-[10px] leading-4 text-faint">Latest recorded native usage</p>}</div>, document.body)}</>;
+  </div>{createPortal(<div ref={tooltip} id={tooltipId} role="tooltip" className={`context-tooltip pointer-events-none fixed z-50 w-64 rounded-2xl border border-line bg-panel px-4 py-3 text-center text-xs leading-6 text-ink shadow-xl transition-opacity ${open ? "opacity-100" : "opacity-0"}`}><p className="text-faint">{aggregate || pending ? "Grok token usage" : "Context window"}</p>{percent !== null && <p className="text-muted">{percent}% full</p>}<p>{label}</p>{pending && typeof usage?.estimated_tokens === "number" && <p className="mt-1 text-[10px] leading-4 text-faint">About {usage.estimated_tokens.toLocaleString()} tokens in recent visible messages</p>}{aggregate && labelWindow && <p className="mt-1 text-[10px] leading-4 text-faint">{window.toLocaleString()} token model window</p>}{typeof used === "number" && <p className="mt-1 text-[10px] leading-4 text-faint">Latest recorded native usage</p>}</div>, document.body)}</>;
 }
 
 function MessageEmpty() { return <div className="mx-auto flex size-12 items-center justify-center rounded-2xl border border-line bg-code"><SquareTerminal className="size-6 text-muted" /></div>; }
