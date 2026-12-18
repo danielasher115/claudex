@@ -169,8 +169,16 @@ class GrokEvents:
                 tools.append(name)
         if isinstance(server, str) and server:
             servers = self.inventory.setdefault("mcp_servers", [])
-            if not any(isinstance(item, dict) and item.get("name") == server for item in servers) and len(servers) < 64:
-                servers.append({"name": server, "status": "used"})
+            found = next((item for item in servers if isinstance(item, dict) and item.get("name") == server), None)
+            if found is None and len(servers) < 64:
+                found = {"name": server, "status": "used", "enabled": True, "tools": []}
+                servers.append(found)
+            if found is not None:
+                found["status"] = "used"
+                tools = found.setdefault("tools", [])
+                tool_name = name.split("__", 1)[-1] if isinstance(name, str) and "__" in name else name
+                if isinstance(tool_name, str) and tool_name and tool_name not in tools and len(tools) < 40:
+                    tools.append(tool_name)
 
     def observe_usage(self, message):
         usage = prompt_usage(message, self.inventory.get("context_window"))

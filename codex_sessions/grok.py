@@ -97,6 +97,94 @@ def plugin_directories(request):
             break
     return found
 
+def _text(value, limit=280):
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    return text[:limit] if text else None
+
+
+def _source(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _compact(record):
+    return {key: value for key, value in record.items() if value is not None}
+
+
+def project_runtime(payload, *, session_plugins=(), mcp_denied=()):
+    """Compact the Grok inspect report into the fields the context panel reads."""
+    if not isinstance(payload, dict):
+        raise ValueError("Grok inspect did not return an inventory")
+    denied = {name for name in mcp_denied if isinstance(name, str)}
+    deny_all = "*" in denied
+    servers, plugins, skills, agents = [], [], [], []
+    seen = set()
+    for server in payload.get("mcpServers") or []:
+        if not isinstance(server, dict) or not isinstance(server.get("name"), str) or len(servers) == 64:
+            continue
+        name = server["name"]
+        blocked = deny_all or name in denied
+        source = _source(server.get("source"))
+        servers.append(_compact({
+            "name": name, "status": "denied" if blocked else server.get("transport") or "configured",
+            "enabled": not blocked, "transport": server.get("transport"), "source": source.get("type"), "tools": [],
+        }))
+    for plugin in payload.get("plugins") or []:
+        if not isinstance(plugin, dict) or not isinstance(plugin.get("name"), str) or len(plugins) == 64:
+            continue
+        provides = plugin.get("provides") if isinstance(plugin.get("provides"), dict) else {}
+        plugins.append(_compact({
+            "name": plugin["name"], "enabled": bool(plugin.get("enabled")), "scope": plugin.get("scope"),
+            "path": plugin.get("path") if isinstance(plugin.get("path"), str) else None,
+            "trusted": plugin.get("trusted") if isinstance(plugin.get("trusted"), bool) else None,
+            "skills": provides.get("skills") if isinstance(provides.get("skills"), int) else None,
+            "agents": provides.get("agents") if isinstance(provides.get("agents"), int) else None,
+        }))
+        seen.add(plugin["name"])
+    for plugin in session_plugins:
+        if not isinstance(plugin, dict) or not isinstance(plugin.get("name"), str) or plugin["name"] in seen or len(plugins) == 64:
+            continue
+        plugins.append(_compact({"name": plugin["name"], "enabled": True, "scope": "session",
+                                 "path": plugin.get("path") if isinstance(plugin.get("path"), str) else None}))
+        seen.add(plugin["name"])
+    for skill in payload.get("skills") or []:
+        if not isinstance(skill, dict) or not isinstance(skill.get("name"), str) or len(skills) == 200:
+            continue
+        source = _source(skill.get("source"))
+        skills.append(_compact({
+            "name": skill["name"], "description": _text(skill.get("description")), "scope": source.get("type"),
+            "path": source.get("path") if isinstance(source.get("path"), str) else None,
+            "enabled": skill.get("userInvocable", True) is not False,
+        }))
+    for agent in payload.get("agents") or []:
+        if not isinstance(agent, dict) or not isinstance(agent.get("name"), str) or len(agents) == 32:
+            continue
+        source = _source(agent.get("source"))
+        agents.append(_compact({"name": agent["name"], "description": _text(agent.get("description")), "scope": source.get("type")}))
+    return {"mcp_servers": servers, "plugins": plugins, "skills": skills, "agents": agents}
+
+
+def merge_runtime(stored, snapshot):
+    """Keep tools observed during the turn when a fresh inspect report arrives."""
+    result = {**stored, "skills": snapshot["skills"], "plugins": snapshot["plugins"], "agents": snapshot["agents"]}
+    observed = {item.get("name"): item for item in stored.get("mcp_servers") or [] if isinstance(item, dict)}
+    servers = []
+    for server in snapshot["mcp_servers"]:
+        previous = observed.pop(server["name"], None) or {}
+        tools = [tool for tool in previous.get("tools") or [] if isinstance(tool, str)]
+        if tools:
+            server = {**server, "tools": tools[:40]}
+        if previous.get("status") == "used" and server.get("enabled", True):
+            server = {**server, "status": "used"}
+        servers.append(server)
+    for name, previous in observed.items():
+        if previous.get("status") == "used" and isinstance(name, str) and len(servers) < 64:
+            servers.append(previous)
+    result["mcp_servers"] = servers
+    return result
+
+
 def session_file(native_id, name):
     home = Path(os.environ.get("GROK_HOME", Path.home() / ".grok")).expanduser().resolve()
     root = home / "agent-host" / "sessions"
@@ -198,6 +286,8 @@ class Grok:
         self.service, self.db, self.data_dir = service, service.db, data_dir
         self.running = {}
         self.acp_runs = {}
+        self.runtime_cache = {}
+        self.runtime_pending = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS grok_sessions (
                 id TEXT PRIMARY KEY, native_id TEXT NOT NULL UNIQUE, updated_at REAL NOT NULL,
@@ -284,6 +374,55 @@ class Grok:
     def inventory(self, session_id):
         row = self.db.execute("SELECT inventory FROM grok_sessions WHERE id=?", (session_id,)).fetchone()
         return json.loads(row[0]) if row else {}
+
+    def save_inventory(self, session_id, inventory):
+        self.db.execute("UPDATE grok_sessions SET inventory=? WHERE id=?", (json.dumps(inventory, ensure_ascii=False), session_id))
+        self.db.commit()
+
+    async def runtime_report(self, cwd, *, refresh=False):
+        if not refresh:
+            cached = self.runtime_cache.get(cwd)
+            if cached and time.monotonic() - cached[0] < 45:
+                return cached[1]
+            pending = self.runtime_pending.get(cwd)
+            if pending:
+                return await asyncio.shield(pending)
+        executable = self.executable()
+        if not executable:
+            return None
+
+        async def load():
+            try:
+                payload = await grok_json(executable, "inspect", "--json", cwd=cwd)
+            except (OSError, ValueError, TimeoutError, asyncio.TimeoutError):
+                return None
+            return payload if isinstance(payload, dict) else None
+
+        task = asyncio.create_task(load())
+        self.runtime_pending[cwd] = task
+        try:
+            payload = await task
+        finally:
+            self.runtime_pending.pop(cwd, None)
+        if payload is not None:
+            self.runtime_cache[cwd] = (time.monotonic(), payload)
+        return payload
+
+    async def refresh_runtime(self, session_id, cwd, *, refresh=False, session_plugins=(), mcp_denied=None):
+        stored = self.inventory(session_id)
+        payload = await self.runtime_report(cwd, refresh=refresh)
+        if payload is None:
+            return stored
+        denied = stored.get("mcp_denied") if mcp_denied is None else mcp_denied
+        try:
+            snapshot = project_runtime(payload, session_plugins=session_plugins or stored.get("session_plugins") or (),
+                                       mcp_denied=denied or ())
+        except ValueError:
+            return stored
+        merged = merge_runtime(stored, snapshot)
+        if merged != stored:
+            self.save_inventory(session_id, merged)
+        return merged
 
     def context_usage(self, session_id):
         row = self.db.execute("SELECT payload FROM grok_context_usage WHERE session_id=?", (session_id,)).fetchone()
@@ -483,6 +622,7 @@ class Grok:
             env["GROK_CLAUDE_SKILLS_ENABLED"] = "0"
         if selection.get("memories", True) is not True:
             args.append("--no-memory")
+        mcp_denied = ["*"]
         if sandbox == "read-only":
             args.extend(("--tools", "read_file,grep,list_dir,glob", "--deny", "MCPTool(*)"))
         else:
@@ -490,6 +630,7 @@ class Grok:
                 denied = await grok_mcp_denies(executable, agent["cwd"], selection.get("mcps", True))
             except (OSError, ValueError, TimeoutError) as exc:
                 raise RpcError(f"Could not apply the requested Grok MCP selection: {exc}", -32602) from exc
+            mcp_denied = ["*"] if denied is None else list(denied)
             if denied is None:
                 args.extend(("--deny", "MCPTool(*)"))
                 env["GROK_CLAUDE_MCPS_ENABLED"] = "0"
@@ -508,7 +649,8 @@ class Grok:
         acp, path = None, None
         events = GrokEvents(inputs[0]["text"])
         events.inventory = {"reasoning_effort": effort} if effort else {}
-        names = []
+        events.inventory["mcp_denied"] = mcp_denied
+        session_plugins = []
         for item in (request.get("context") or {}).get("plugin_dirs") or []:
             if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("path"), str):
                 continue
@@ -516,10 +658,17 @@ class Grok:
                 resolved = str(Path(item["path"]).resolve())
             except OSError:
                 continue
-            if resolved in directories and item["name"] not in names:
-                names.append(item["name"])
-        if names:
-            events.inventory["plugins"] = names
+            if resolved in directories:
+                session_plugins.append({"name": item["name"], "path": resolved})
+        if session_plugins:
+            events.inventory["session_plugins"] = session_plugins
+        report = await self.runtime_report(agent["cwd"])
+        if report:
+            try:
+                events.inventory = merge_runtime(events.inventory, project_runtime(
+                    report, session_plugins=session_plugins, mcp_denied=mcp_denied))
+            except ValueError:
+                pass
         # Keep the native headless tool filter on read-only turns.
         if sandbox != "read-only":
             try:
@@ -534,7 +683,10 @@ class Grok:
             native_id = acp.session_id
             events.initialized = True
             previous = json.loads(row["inventory"])
+            snapshot = {key: events.inventory.get(key) or [] for key in ("mcp_servers", "plugins", "skills", "agents")}
             events.inventory = {**previous, **events.inventory, "model": acp.model or model}
+            if "mcp_servers" in events.inventory:
+                events.inventory = merge_runtime({**previous, **events.inventory}, snapshot)
             self.db.execute("UPDATE grok_sessions SET native_id=? WHERE id=?", (native_id, session_id))
             self.acp_runs[session_id] = acp
             acp.begin(prompt_blocks(inputs))

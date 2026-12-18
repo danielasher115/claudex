@@ -49,6 +49,36 @@ def clean(value):
     return value if value is None or isinstance(value, (int, float, bool)) else None
 
 
+def _runtime_row(item):
+    if isinstance(item, str):
+        return {'name': clean(item), 'enabled': True}
+    if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+        return None
+    row = {'name': clean(item['name'])}
+    for key in ('description', 'scope', 'path', 'status', 'transport', 'source'):
+        if isinstance(item.get(key), str):
+            row[key] = clean(item[key])
+    if isinstance(item.get('enabled'), bool):
+        row['enabled'] = item['enabled']
+    if isinstance(item.get('trusted'), bool):
+        row['trusted'] = item['trusted']
+    for key in ('skills', 'agents'):
+        if isinstance(item.get(key), int):
+            row[key] = item[key]
+    return row
+
+
+def _mcp_row(server):
+    row = _runtime_row(server) or {'name': 'MCP server'}
+    tools = server.get('tools') if isinstance(server, dict) else []
+    row['tools'] = [{'name': clean(tool)} for tool in tools or [] if isinstance(tool, str)]
+    if isinstance(server, dict) and isinstance(server.get('status'), str):
+        row['runtime_status'] = clean(server['status'])
+    if isinstance(server, dict) and isinstance(server.get('enabled'), bool):
+        row['enabled'] = server['enabled']
+    return row
+
+
 def pick(value, fields):
     return {key: clean(value[key]) for key in fields if key in value and value[key] is not None}
 
@@ -166,7 +196,7 @@ class SessionDetails:
             raise ValueError('Unknown details section')
         service = self.service
         if is_grok(session_id):
-            return await self.grok_details(session_id, section)
+            return await self.grok_details(session_id, section, refresh=refresh)
         rows = await asyncio.to_thread(service.history.sessions)
         row = next((row for row in rows if row['id'] == session_id), {})
         agent = service.protocol.agent(session_id)
@@ -213,13 +243,15 @@ class SessionDetails:
         return {'session_id': session_id, 'recorded': recorded,
                 'current': {'scope': 'current_workspace_runtime', 'cwd': cwd, **current}, 'warnings': warnings}
 
-    async def grok_details(self, session_id, section):
+    async def grok_details(self, session_id, section, *, refresh=False):
         service = self.service
         agent = service.protocol.agent(session_id)
         if not agent:
             raise KeyError('Session not found')
         run = next(service.grok.summaries(session_id))
         native = service.grok.inventory(session_id)
+        if section in ('skills', 'mcp', 'plugins', 'apps', 'all'):
+            native = await service.grok.refresh_runtime(session_id, run['cwd'], refresh=refresh)
         row = {'title': run['title'], 'cwd': run['cwd'], 'source': 'grok', 'model_provider': 'grok', 'sandbox_policy': run['sandbox']}
         recorded, cwd, warnings = await asyncio.to_thread(self.recorded, session_id, row, agent, {'model': run['model']}, 'Grok CLI stream')
         mode = json.loads(agent['request_json']).get('permission_mode', DEFAULT_PERMISSION_MODE)
@@ -237,16 +269,18 @@ class SessionDetails:
                                               'sandbox_mode': run['sandbox'], 'model': run['model']},
                                  'tools': [clean(name) for name in native.get('tools', []) if isinstance(name, str)]}
         if 'skills' in SECTIONS[section] and 'skills' in native:
-            current['skills'] = {'status': 'available', 'source': 'Grok CLI stream',
-                                 'items': [{'name': clean(name)} for name in native['skills'] if isinstance(name, str)]}
-        if 'plugins' in SECTIONS[section] and native.get('plugins'):
-            current['plugins'] = {'status': 'available', 'source': 'Grok CLI launch',
-                                  'items': [{'name': clean(name), 'enabled': True}
-                                            for name in native['plugins'] if isinstance(name, str)]}
+            current['skills'] = {'status': 'available', 'source': 'Grok CLI inspect',
+                                 'items': [row for item in native['skills'] if (row := _runtime_row(item))]}
+        if 'plugins' in SECTIONS[section] and 'plugins' in native:
+            current['plugins'] = {'status': 'available', 'source': 'Grok CLI inspect',
+                                 'items': [row for item in native['plugins'] if (row := _runtime_row(item))]}
         if 'mcp' in SECTIONS[section] and 'mcp_servers' in native:
-            current['mcp'] = {'status': 'available', 'source': 'Grok CLI stream',
-                              'items': [{'name': clean(server['name']), 'runtime_status': clean(server.get('status')), 'tools': []}
-                                        for server in native['mcp_servers'] if isinstance(server, dict) and isinstance(server.get('name'), str)]}
+            current['mcp'] = {'status': 'available', 'source': 'Grok CLI inspect',
+                              'items': [_mcp_row(server) for server in native['mcp_servers'] if isinstance(server, (str, dict))]}
+        if 'apps' in SECTIONS[section] and 'agents' in native:
+            current['apps'] = {'status': 'available', 'source': 'Grok CLI agents',
+                               'message': 'Agents Grok can start from this workspace.',
+                               'items': [row for item in native['agents'] if (row := _runtime_row(item))]}
         return {'session_id': session_id, 'recorded': recorded, 'current': {'cwd': cwd, **current}, 'warnings': warnings}
 
     def recorded(self, session_id, row, agent, thread, thread_source='thread/read configured session settings'):
