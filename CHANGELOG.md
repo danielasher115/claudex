@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0a3
+
+- Let a Grok workspace agent start subagents by pre-allowing the Task rule, and answer tool approvals over the live channel instead of dismissing them as non-interactive.
+- Relay a permission request as soon as Grok sends it, including a request that arrives before the tool input.
+- Show Grok screenshots, viewed files, fetched links, and MCP tools in the session sources and transcript.
+- Load the caller's enabled plugins into the Grok process and record the tools, MCP servers, and plugins that session actually uses.
+- Send attached images to Grok as image content, alongside the local path.
+
 ## 0.1.0a2
 
 - Install and update the bundled Claude skill alongside the caller-context hook, preserving replaced content.

@@ -239,6 +239,10 @@ class SessionDetails:
         if 'skills' in SECTIONS[section] and 'skills' in native:
             current['skills'] = {'status': 'available', 'source': 'Grok CLI stream',
                                  'items': [{'name': clean(name)} for name in native['skills'] if isinstance(name, str)]}
+        if 'plugins' in SECTIONS[section] and native.get('plugins'):
+            current['plugins'] = {'status': 'available', 'source': 'Grok CLI launch',
+                                  'items': [{'name': clean(name), 'enabled': True}
+                                            for name in native['plugins'] if isinstance(name, str)]}
         if 'mcp' in SECTIONS[section] and 'mcp_servers' in native:
             current['mcp'] = {'status': 'available', 'source': 'Grok CLI stream',
                               'items': [{'name': clean(server['name']), 'runtime_status': clean(server.get('status')), 'tools': []}

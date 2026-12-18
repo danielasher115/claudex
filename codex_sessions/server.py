@@ -21,6 +21,21 @@ from .account_usage import AccountUsageError
 from .session_stream import session_events
 
 
+def _path_message(item, paths):
+    links = []
+    for path in paths:
+        if not isinstance(path, str) or not path or len(path) > 4096 or "\n" in path or "\x00" in path:
+            continue
+        name = path.rstrip("/").rsplit("/", 1)[-1] or path
+        links.append(f"[{name}]({path})")
+    if not links:
+        return None
+    message = {"id": item["id"] + ":file", "type": "agentMessage", "text": "\n".join(links[:20])}
+    if isinstance(item.get("turn_id"), str):
+        message["turn_id"] = item["turn_id"]
+    return message
+
+
 def source_items(items, *, include_changes=True):
     """Keep source and change evidence without returning commands, reasoning, or raw tool payloads."""
     def citations(values):
@@ -53,7 +68,12 @@ def source_items(items, *, include_changes=True):
     for item in items:
         record = item.get("record", item)
         kind = record.get("type")
-        if not include_changes and kind in ("turn", "fileChange"):
+        if kind == "fileChange" and not include_changes:
+            link = _path_message(item, [change.get("path") for change in record.get("changes") or [] if isinstance(change, dict)])
+            if link:
+                result.append(link)
+            continue
+        if not include_changes and kind == "turn":
             continue
         public = kind in ("userMessage", "agentMessage", "plan") or kind == "message" and record.get("role") in ("user", "assistant")
         source = {"id": item["id"], "type": kind}
@@ -96,12 +116,19 @@ def source_items(items, *, include_changes=True):
                 source["action"] = {"url": action["url"]}
             source["results"] = [{key: entry[key] for key in ("url", "link", "title") if isinstance(entry.get(key), str)}
                                  for entry in record.get("results", []) if isinstance(entry, dict)] if isinstance(record.get("results"), list) else []
+        paths = record.get("public_paths")
+        if isinstance(paths, list) and (link := _path_message(item, paths)):
+            result.append(link)
         if kind == "turn" or source.keys() - {"id", "type", "role", "turn_id"}:
             for key in ("timestamp", "_started_at", "startedAtMs", "_completed_at", "completedAtMs"):
                 value = item.get(key, record.get(key))
                 if type(value) in (int, float) or isinstance(value, str) and len(value) <= 64:
                     source[key] = value
             result.append(source)
+        if include_changes and kind == "fileChange":
+            link = _path_message(item, [change.get("path") for change in record.get("changes") or [] if isinstance(change, dict)])
+            if link:
+                result.append(link)
     return result
 
 

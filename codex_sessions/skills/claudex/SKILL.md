@@ -65,7 +65,8 @@ Use `agents_cancel` or `agents_stop` to interrupt. Both runtimes support staging
 ## Let Grok edit a worktree
 
 For implementation work, set `sandbox: "workspace-write"` and set `cwd` to the intended worktree. Claudex grants Grok's native
-file tools permission to edit and write inside that directory on launch and resume. Grok still applies its deny rules, approval
+file tools permission to edit and write inside that directory, and pre-allows the `Task` rule so Grok can start subagents.
+Grok still applies its deny rules, approval
 rules, and hooks. Use `permission_mode:"auto"` when the user requests Grok Auto Review for shell commands or configured MCP tools
 such as a browser. On an existing Grok thread, call `agents_set_model` with just the thread ID and `permission_mode:"auto"`, then
 send the next iteration. The current turn retains its original mode. Use `sandbox:"workspace-write"` for a worktree that needs those tools. For browser work, have Grok discover the
@@ -78,7 +79,7 @@ For a Grok task where the parent can review tool requests, launch with `relay_pe
 request ID, and `decision:"allow_once"` or `decision:"reject_once"`. Approve only an exact action the user has authorized.
 Ask the user if their authorization is unclear. Unanswered requests are refused after two minutes.
 
-Without relay, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
+Grok delivers the approval request to Claudex either way. Without relay, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
 `agents_status` for the refusal. When the refusal cancels the native prompt, Claudex tries one continuation in the same saved
 session and tells Grok to respect the refusal. If the turn ends because a tool required interactive approval, the result includes
 `permission_block` with the tool name. Use the same session for a follow-up when ready.

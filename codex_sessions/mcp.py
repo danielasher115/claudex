@@ -36,11 +36,10 @@ INSTRUCTIONS = (
     "and return only changed states or final reports. Do not print full responses or keep polling Claude for unchanged progress. "
     "Tools return structuredContent and compatible JSON text; errors have isError=true. "
     "Recover lost handles with agents_list (newest first; filter=all for history), then observational agents_attach; do not relaunch accepted work. "
-    "Steer active turns when can_steer is true: submit guidance now without stopping the active run. Codex reads it at an input boundary. mode=queue waits until current work finishes before starting a follow-up iteration, possibly much later; choose it only intentionally. agents_steer delivers an existing queued message into current work without resending it. "
+    "Steer active turns when can_steer is true. mode=queue waits until current work finishes. agents_steer moves a queued message into current work. "
     "Use exact turn/message cancellation or tasks/cancel for one task, agents_stop for an agent and descendants. "
-    "For Grok jobs that may request approval, pass relay_permissions=true and use agents_wait on the exact turn. "
-    "When it returns waiting_on_approval, inspect the native action and use agents_respond_permission once. "
-    "Approve only an exact action the user authorized, or ask the user. Codex approvals stay with the original native client. "
+    "Grok tool approvals reach Claudex. Pass relay_permissions=true to answer them with agents_wait and agents_respond_permission. "
+    "Otherwise Claudex refuses that call once. Approve only an action the user authorized. "
     "The installed skill/hook settings reload live; reconnect only this MCP through /mcp after server/tool updates, retaining the conversation."
 )
 

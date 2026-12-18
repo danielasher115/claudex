@@ -161,7 +161,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
     codex_root = local_path(codex_home or (home / ".codex" if explicit_home else os.environ.get("CODEX_HOME", home / ".codex"))).resolve()
     claude_root = local_path(claude_home or (home / ".claude" if explicit_home else os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))).resolve()
     project_root = _working_tree_root(cwd)
-    result = {"provider": "local", "cwd": str(cwd), "instructions": [], "memories": [], "skills": [], "settings": {}, "unsupported_settings": [], "warnings": [], "settings_sources": [], "memory_roots": []}
+    result = {"provider": "local", "cwd": str(cwd), "instructions": [], "memories": [], "skills": [], "settings": {}, "unsupported_settings": [], "warnings": [], "settings_sources": [], "memory_roots": [], "plugin_dirs": []}
     private_configs = {claude_root / name for name in ("settings.json", "settings.local.json", ".credentials.json")}
     user_instructions = {home / "CLAUDE.md", claude_root / "CLAUDE.md", codex_root / "AGENTS.md"}
     if not explicit_home:
@@ -417,6 +417,7 @@ def capture(cwd, home=None, codex_home=None, claude_home=None, *, selection=None
                 skills = root / "skills"
                 skill_roots.append((skills, [skills]))
                 plugin_roots[skills.resolve()] = name
+                result["plugin_dirs"].append({"name": name, "path": str(root.resolve())})
         except (OSError, ValueError, TypeError):
             result["warnings"].append("The enabled-plugin context could not be read")
     skill_paths = set()

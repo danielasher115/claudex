@@ -80,6 +80,7 @@ def test_source_projection_preserves_change_evidence_and_turns_without_private_p
     assert projected == [
         {"id": "turn-t", "type": "turn", "turn_id": "t", "status": "completed", "diff": "native patch", "workspace_diff": "workspace patch", "workspace_warning": "Incomplete baseline"},
         {"id": "t:edit", "type": "fileChange", "turn_id": "t", "status": "completed", "changes": [{"path": "/repo/file.ts", "diff": "file patch", "kind": {"type": "update"}}]},
+        {"id": "t:edit:file", "type": "agentMessage", "turn_id": "t", "text": "[file.ts](/repo/file.ts)"},
     ]
     assert "PRIVATE" not in json.dumps(projected)
 
@@ -123,7 +124,9 @@ def test_inventory_skips_turn_work_and_keeps_old_item_preview_anchors(tmp_path):
     assert first.status_code == 200
     page = first.json()
     by_id = {item["id"]: item for item in page["items"]}
-    assert set(by_id) == {"turn-active:view", "turn-active:search"}
+    assert set(by_id) == {"turn-active:view", "turn-active:search", "turn-active:change:file"}
+    assert by_id["turn-active:change:file"]["text"] == f"[{report.name}]({report})"
+    assert "PRIVATE" not in json.dumps(page)
     assert by_id["turn-active:view"]["_completed_at"] == 1_797_067_801.456
     assert client.get(by_id["turn-active:view"]["images"][0]["content_url"]).status_code == 200
     assert page["source"] == "codex" and page["next_cursor"] == "items:older"

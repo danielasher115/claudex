@@ -1,5 +1,6 @@
 """Run and resume native Grok CLI sessions using its own auth and on-disk history."""
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -19,6 +20,7 @@ from .context_usage import snapshot
 from .grok_acp import GrokAcp
 from .grok_changes import project_edit
 from .grok_events import GrokEvents, blocked_permission
+from .grok_sources import companions, evidence
 from .launch_selection import selected
 from .platform import detached_process_options, quiet_process_options
 from .rpc import RpcError
@@ -41,10 +43,59 @@ def configured_permission_mode(request):
 
 
 
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+
+
 def grok_prompt(inputs):
     return "\n\n".join(item.get("text", "") if item["type"] == "text" else
                        f"Attached image: {item['path']}\nRead this local image with your native file/image reader."
                        for item in inputs if item.get("type") in ("text", "localImage"))
+
+
+def prompt_blocks(inputs):
+    text = grok_prompt(inputs)
+    blocks = [{"type": "text", "text": text}] if text else []
+    for item in inputs:
+        if item.get("type") != "localImage" or not isinstance(item.get("path"), str):
+            continue
+        path = Path(item["path"])
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if not data or len(data) > 25 * 1024 * 1024:
+            continue
+        blocks.append({"type": "image", "mimeType": IMAGE_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+                       "data": base64.b64encode(data).decode("ascii")})
+    return blocks or [{"type": "text", "text": ""}]
+
+
+def plugin_directories(request):
+    """Install paths of caller plugins Grok should load for this launch."""
+    choice = (request.get("inherit") or {}).get("plugins", True)
+    if choice is False:
+        return []
+    found = []
+    for item in (request.get("context") or {}).get("plugin_dirs") or []:
+        if not isinstance(item, dict):
+            continue
+        path, name = item.get("path"), item.get("name")
+        if choice is not True and not selected(choice, name if isinstance(name, str) else ""):
+            continue
+        if not isinstance(path, str) or "\x00" in path:
+            continue
+        candidate = Path(path)
+        if not candidate.is_absolute() or not candidate.is_dir():
+            continue
+        try:
+            resolved = str(candidate.resolve())
+        except OSError:
+            continue
+        if resolved not in found:
+            found.append(resolved)
+        if len(found) == 32:
+            break
+    return found
 
 def session_file(native_id, name):
     home = Path(os.environ.get("GROK_HOME", Path.home() / ".grok")).expanduser().resolve()
@@ -332,7 +383,16 @@ class Grok:
                 (SELECT root_id FROM grok_subagents WHERE id=?), ?)
         """, (session_id, session_id)).fetchone()
         cwd = workspace[0] if workspace else None
-        return [project_edit(json.loads(payload), cwd) for payload in payloads]
+        items = []
+        for payload in payloads:
+            original = json.loads(payload)
+            edited = project_edit(original, cwd)
+            files, images, links = evidence(original, cwd)
+            if edited.get("type") != "fileChange" and files:
+                edited = {**edited, "public_paths": files}
+            items.append(edited)
+            items.extend(companions(original, images, links))
+        return items
 
     def turn(self, row, full):
         result = {"id": row["id"], "status": row["status"], "startedAt": row["started_at"],
@@ -368,9 +428,9 @@ class Grok:
             expected = params["expectedTurnId"]
             if not acp or not active or active.id != expected or not acp.active:
                 raise RpcError("The original Grok turn is no longer available for steering.", -32602)
-            text = grok_prompt(params["input"])
+            blocks = prompt_blocks(params["input"])
             message_id = params.get("messageId") or str(uuid.uuid4())
-            await acp.steer(message_id, text, [{"type": "text", "text": text}])
+            await acp.steer(message_id, grok_prompt(params["input"]), blocks)
             return {"turnId": expected}
         if method == "turn/interrupt":
             if self.db.execute("SELECT 1 FROM grok_subagents WHERE id=?", (session_id,)).fetchone():
@@ -413,7 +473,8 @@ class Grok:
         relay = request.get("relay_permissions", False)
         args = ["--cwd", agent["cwd"], "--permission-mode", mode, "--sandbox", sandbox]
         if sandbox == "workspace":
-            args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
+            # Task is the only allow rule that approves a subagent start. Edit and Write cover the worktree.
+            args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)", "--allow", "Task"))
         selection = request.get("inherit") or {}
         env = {**os.environ, "GROK_DISABLE_AUTOUPDATER": "1"}
         if selection.get("instructions", True) is not True:
@@ -441,17 +502,30 @@ class Grok:
         if effort:
             model_args.extend(("--reasoning-effort", effort))
         prompt = grok_prompt(inputs)
+        directories = plugin_directories(request)
         turn_id, now = str(uuid.uuid4()), time.time()
         native_id = row["native_id"]
         acp, path = None, None
         events = GrokEvents(inputs[0]["text"])
         events.inventory = {"reasoning_effort": effort} if effort else {}
+        names = []
+        for item in (request.get("context") or {}).get("plugin_dirs") or []:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("path"), str):
+                continue
+            try:
+                resolved = str(Path(item["path"]).resolve())
+            except OSError:
+                continue
+            if resolved in directories and item["name"] not in names:
+                names.append(item["name"])
+        if names:
+            events.inventory["plugins"] = names
         # Keep the native headless tool filter on read-only turns.
         if sandbox != "read-only":
             try:
                 acp = await GrokAcp.open(executable, args, agent["cwd"], env,
                                          native_id if row["initialized"] else None, model_args, mode,
-                                         relay_permissions=relay)
+                                         relay_permissions=relay, plugin_dirs=directories)
             except (RpcError, OSError, TimeoutError) as exc:
                 if relay:
                     raise RpcError("Grok could not start the live approval channel. Check the Grok CLI or disable relay_permissions.", -32602) from exc
@@ -463,7 +537,7 @@ class Grok:
             events.inventory = {**previous, **events.inventory, "model": acp.model or model}
             self.db.execute("UPDATE grok_sessions SET native_id=? WHERE id=?", (native_id, session_id))
             self.acp_runs[session_id] = acp
-            acp.begin(prompt)
+            acp.begin(prompt_blocks(inputs))
         else:
             with tempfile.NamedTemporaryFile(mode="w", prefix="grok-prompt-", dir=self.data_dir, encoding="utf-8", delete=False) as stream:
                 path = Path(stream.name)

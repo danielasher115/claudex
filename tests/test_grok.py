@@ -29,7 +29,7 @@ initial_mode = "auto" if sandbox == "workspace" else "dontAsk"
 expected_mode = ("dontAsk" if initial_mode == "auto" else "auto") if "--resume" in args else initial_mode
 assert args[args.index("--permission-mode") + 1] == expected_mode
 allows = {args[index + 1] for index, arg in enumerate(args) if arg == "--allow"}
-assert allows == ({"Edit(./**)", "Write(./**)"} if sandbox == "workspace" else set())
+assert allows == ({"Edit(./**)", "Write(./**)", "Task"} if sandbox == "workspace" else set())
 assert "MCPTool(claudex__*)" in args
 prompt = Path(args[args.index("--prompt-file") + 1]).read_text(encoding="utf-8")
 resume = "--resume" in args

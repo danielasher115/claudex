@@ -58,6 +58,9 @@ def select_context(context, selection):
                        if (include_conversation if entry.get("kind") == "caller-history-reference"
                            else selected(selection.get(key, True), entry.get("source"), entry.get("path"), entry.get("name")))
                        and (not entry.get("plugin") or selected(selection.get("plugins", True), entry["plugin"]))]
+    if "plugin_dirs" in result and "plugins" in selection:
+        result["plugin_dirs"] = [item for item in result["plugin_dirs"]
+                                 if isinstance(item, dict) and selected(selection["plugins"], item.get("name"))]
     if "plugins" in selection and "enabledPlugins" in context.get("settings", {}):
         settings = result["settings"] = dict(context["settings"])
         settings["enabledPlugins"] = {key: value for key, value in settings["enabledPlugins"].items()

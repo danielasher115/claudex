@@ -382,9 +382,12 @@ class Gateway:
                         turn_items = self.reasoning.items(session_id, turn["id"], turn_items, missing_ids=missing_ids)
                     for item in turn_items:
                         kind = item.get("type")
-                        if inventory and (kind == "fileChange" or
-                                          kind in ("commandExecution", "reasoning") and not (item.get("attachments") or item.get("images"))):
+                        if inventory and kind in ("commandExecution", "reasoning") and not (item.get("attachments") or item.get("images")):
                             continue
+                        if inventory and kind == "fileChange":
+                            paths = [{"path": change["path"], "diff": ""} for change in item.get("changes") or []
+                                     if isinstance(change, dict) and isinstance(change.get("path"), str)]
+                            item = {"id": item.get("id"), "type": "fileChange", "changes": paths}
                         normalized = {**item, "id": f"{turn['id']}:{item.get('id', len(items))}", "turn_id": turn["id"]}
                         if kind == "userMessage":
                             content = item.get("content") or []

@@ -26,9 +26,13 @@ class GrokAcp:
         self.reader = asyncio.create_task(self.read())
 
     @classmethod
-    async def open(cls, executable, args, cwd, env, native_id, model_args, mode, *, relay_permissions=False):
+    async def open(cls, executable, args, cwd, env, native_id, model_args, mode, *, relay_permissions=False, plugin_dirs=()):
+        command = [executable, *args, "agent", *model_args]
+        for directory in plugin_dirs:
+            command.extend(("--plugin-dir", directory))
+        command.append("stdio")
         process = await asyncio.create_subprocess_exec(
-            executable, *args, "agent", *model_args, "stdio", cwd=cwd, env=env,
+            *command, cwd=cwd, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             limit=64 * 1024 * 1024, **detached_process_options(),
         )
@@ -38,7 +42,9 @@ class GrokAcp:
                 await client.request("initialize", {
                     "protocolVersion": 1, "clientCapabilities": {},
                     "clientInfo": {"name": "claudex", "version": "1"},
-                    "_meta": {"startupHints": {"nonInteractive": not relay_permissions}},
+                    # Grok dismisses a tool approval without sending it when this session is marked
+                    # non-interactive. Claudex always answers session/request_permission.
+                    "_meta": {"startupHints": {"nonInteractive": False}},
                 })
                 params = {"cwd": cwd, "mcpServers": [],
                           "_meta": {"noReplay": True, "autoMode": mode == "auto", "yoloMode": False}}
@@ -94,14 +100,14 @@ class GrokAcp:
                     else:
                         await self.send({"id": identity, "error": {"code": -32601, "message": "Unsupported client request"}})
                     continue
-                if method == "session/update" and params.get("sessionId") == self.session_id and self.active:
+                if method == "session/update" and self.active and isinstance(params.get("update"), dict):
                     update = params["update"]
-                    if self.relay_permissions:
+                    if params.get("sessionId") in (self.session_id, None) and self.relay_permissions:
                         self.permissions.observe(update)
                     if update.get("status") == "failed" and native_approval_refusal(
                             update.get("rawOutput") or update.get("content")):
                         self.permission_refused = True
-                    self.events.put_nowait({"type": "acp_update", "update": update})
+                    self.events.put_nowait({"type": "acp_update", "update": update, "session_id": params.get("sessionId")})
                     continue
                 if method in ("x.ai/session/interjection", "_x.ai/session/interjection") and params.get("sessionId") == self.session_id:
                     identity = params.get("interjectionId") or params.get("id")
@@ -138,11 +144,8 @@ class GrokAcp:
             decision = "reject_once"
             if self.relay_permissions and "allow_once" in options:
                 detail = self.permissions.describe(call)
-                if detail.get("rawInput") or detail.get("locations"):
-                    decisions = list(options)
-                    if "reject_once" not in options:
-                        decisions.append("reject_once")
-                    decision = await self.permissions.ask(detail, decisions)
+                decisions = [kind for kind in ("allow_once", "reject_once") if kind in options or kind == "reject_once"]
+                decision = await self.permissions.ask(detail, decisions)
             if self.active and decision in options:
                 outcome = {"outcome": "selected", "optionId": options[decision]}
             if decision != "allow_once":
@@ -159,22 +162,22 @@ class GrokAcp:
     def begin(self, prompt):
         self.prompt_task = asyncio.create_task(self.prompt(prompt))
 
-    async def prompt(self, text):
+    async def prompt(self, content):
         result = {"type": "result", "is_error": True}
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
         try:
             for recovering in (False, True):
                 self.permission_refused = False
-                response = await self.request("session/prompt", {
-                    "sessionId": self.session_id, "prompt": [{"type": "text", "text": text}],
-                })
+                if recovering:
+                    blocks = [{"type": "text", "text": (
+                        "A tool call was refused by the permission policy. Do not retry that action or work around the refusal. "
+                        "Follow the original request's instructions for a refusal. If they allow it, complete any remaining work "
+                        "with permitted tools. Report the block if it prevents completion."
+                    )}]
+                response = await self.request("session/prompt", {"sessionId": self.session_id, "prompt": blocks})
                 stop_reason = response.get("stopReason")
                 if stop_reason != "cancelled" or recovering or not self.permission_refused:
                     break
-                text = (
-                    "A tool call was refused by the permission policy. Do not retry that action or work around the refusal. "
-                    "Follow the original request's instructions for a refusal. If they allow it, complete any remaining work "
-                    "with permitted tools. Report the block if it prevents completion."
-                )
             result.update(stop_reason=stop_reason, is_error=stop_reason not in ("end_turn", "max_tokens"))
         except (RpcError, OSError) as exc:
             result["errors"] = [str(exc)]

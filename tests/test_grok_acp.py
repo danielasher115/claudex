@@ -16,8 +16,8 @@ import uuid
 
 session = str(uuid.uuid4())
 prompt = None
+prompt_text = ""
 steers = []
-relay = False
 dismissed = False
 
 def emit(**value):
@@ -27,14 +27,15 @@ for line in sys.stdin:
     message = json.loads(line)
     method, identity = message.get("method"), message.get("id")
     if method == "initialize":
-        relay = not message["params"]["_meta"]["startupHints"]["nonInteractive"]
+        assert message["params"]["_meta"]["startupHints"]["nonInteractive"] is False
         emit(id=identity, result={"protocolVersion": 1})
     elif method == "session/new":
         emit(id=identity, result={"sessionId": session})
     elif method == "session/prompt":
         assert message["params"]["sessionId"] == session
+        prompt_text = message["params"]["prompt"][0]["text"]
         if prompt is not None:
-            assert "Do not retry that action" in message["params"]["prompt"][0]["text"]
+            assert "Do not retry that action" in prompt_text
             prompt = identity
             if dismissed:
                 emit(method="session/update", params={"sessionId": session, "update": {
@@ -42,9 +43,14 @@ for line in sys.stdin:
                 emit(id=prompt, result={"stopReason": "end_turn"})
             continue
         prompt = identity
-        emit(method="session/update", params={"sessionId": session, "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working"}}})
-        if message["params"]["prompt"][0]["text"].startswith("Native dismissal"):
+        if prompt_text.startswith("Ask early"):
+            emit(id="approval", method="session/request_permission", params={"sessionId": session,
+                 "toolCall": {"toolCallId": "early", "name": "web_fetch", "title": "Fetch a page"}, "options": [
+                     {"optionId": "allow", "kind": "allow_once"},
+                     {"optionId": "one-time-no", "kind": "reject_once"},
+                 ]})
+            continue
+        if prompt_text.startswith("Native dismissal"):
             dismissed = True
             emit(method="session/update", params={"sessionId": session, "update": {
                 "sessionUpdate": "tool_call", "toolCallId": "native-mcp", "title": "use_tool", "status": "in_progress"}})
@@ -64,14 +70,15 @@ for line in sys.stdin:
              ]})
     elif identity == "approval":
         outcome = message["result"]["outcome"]
-        if relay and outcome == {"outcome": "selected", "optionId": "allow"}:
+        if outcome == {"outcome": "selected", "optionId": "allow"}:
             emit(method="session/update", params={"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Approved and ran"}}})
             emit(id=prompt, result={"stopReason": "end_turn"})
         else:
             assert outcome == {"outcome": "selected", "optionId": "one-time-no"}
-            if relay:
-                dismissed = True
+            if prompt_text.startswith("Working"):
+                continue
+            dismissed = True
             emit(id=prompt, result={"stopReason": "cancelled"})
     elif method == "_x.ai/interject":
         data = message["params"]
@@ -222,4 +229,30 @@ def test_grok_continues_after_native_dismissal_without_an_acp_permission_request
             await gateway.changes.close()
             await gateway.protocol.turns.close()
             gateway.db.close()
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Grok workspace permissions require WSL or Unix")
+def test_permission_relay_accepts_a_request_that_arrives_before_the_tool_input(tmp_path, acp_fixture):
+    async def check():
+        gateway = Gateway(tmp_path / "home", tmp_path / "unused.sock", tmp_path / "data")
+        dispatch = gateway.protocol.dispatch
+        try:
+            run = await dispatch("agents.launch", {"provider": "grok", "cwd": str(acp_fixture), "prompt": "Ask early",
+                                                   "inherit_context": False, "relay_permissions": True})
+            target = {"thread_id": run["thread_id"], "turn_id": run["turn_id"]}
+            waiting = await dispatch("agents.wait", {**target, "timeout_seconds": 5, "fields": ["permission_requests"]})
+            assert waiting["status"] == "waiting_on_approval"
+            approval, = waiting["permission_requests"]
+            assert approval["action"]["name"] == "web_fetch"
+            assert "rawInput" not in approval["action"]
+            await dispatch("agents.respond_permission", {**target, "request_id": approval["request_id"], "decision": "allow_once"})
+            result = await dispatch("agents.wait", {**target, "timeout_seconds": 5})
+            assert (result["status"], result["report"]) == ("completed", "Approved and ran")
+        finally:
+            await gateway.grok.close()
+            await gateway.changes.close()
+            await gateway.protocol.turns.close()
+            gateway.db.close()
+
     asyncio.run(check())

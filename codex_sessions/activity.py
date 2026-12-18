@@ -39,7 +39,7 @@ def describe(item):
     tool = item.get("tool") or item.get("name") or ""
     if tool in ("agents_wait", "wait", "wait_agent"):
         return {"phase": "waiting_agents", "label": "Waiting for subagents", "detail": "Delegated work is still running"}
-    if tool in ("agents_launch", "spawn_agent"):
+    if str(tool).casefold() in ("agents_launch", "spawn_agent", "agent", "task", "spawn_subagent"):
         return {"phase": "delegating", "label": "Launching a subagent", "detail": "Preparing delegated work"}
     if kind == "webSearch":
         return {"phase": "searching", "label": "Searching the web", "detail": str(item.get("query") or "")[:700]}

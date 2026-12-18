@@ -6,7 +6,10 @@ from .context_usage import snapshot
 
 
 DELEGATION_TOOLS = {"agent", "task", "spawn_subagent"}
+COMMAND_TOOLS = {"bash", "shell", "run_terminal_cmd", "run_terminal_command"}
+MCP_WRAPPERS = {"use_tool", "calldynamictool"}
 MAX_STREAM_ARGUMENTS = 1024 * 1024
+PATH_ARGUMENTS = ("path", "file_path", "target_file")
 
 
 def tool_text(value):
@@ -27,6 +30,51 @@ def native_approval_refusal(raw):
     text = text[:8192].lower()
     return ("no one can approve this action in a non-interactive session" in text
             or "the approval ended without an answer" in text and "approval was dismissed" in text)
+
+
+def classify_tool(name, arguments):
+    """Map Grok's internal tool name onto the dashboard's command, MCP, or tool card."""
+    arguments = arguments if isinstance(arguments, dict) else {}
+    native = arguments.get("tool_name") if str(name) in ("use_tool", "CallDynamicTool") else None
+    if not isinstance(native, str) or not native:
+        native = name if isinstance(name, str) else "tool"
+    item = {"tool": native}
+    folded = native.casefold()
+    if folded in COMMAND_TOOLS:
+        command = arguments.get("command") or arguments.get("cmd")
+        item.update(type="commandExecution", command=command if isinstance(command, str) else native, aggregatedOutput="")
+    elif "__" in native:
+        server, tool = native.split("__", 1)
+        item.update(type="mcpToolCall", server=server, tool=tool)
+    else:
+        item["type"] = "dynamicToolCall"
+    return item
+
+
+def image_payloads(content):
+    images = []
+    if not isinstance(content, list):
+        return images
+    for block in content:
+        if not isinstance(block, dict) or len(images) >= 20:
+            continue
+        candidates = [block]
+        if isinstance(block.get("content"), dict):
+            candidates.append(block["content"])
+        if isinstance(block.get("source"), dict):
+            candidates.append(block["source"])
+        for candidate in candidates:
+            if candidate.get("type") not in ("image", "base64") or not isinstance(candidate.get("data"), str) or not candidate["data"]:
+                continue
+            images.append({"type": "image", "data": candidate["data"], "mimeType": candidate.get("mimeType") or candidate.get("media_type") or "image/png"})
+            break
+    return images[:20]
+
+
+def tool_path(arguments):
+    if not isinstance(arguments, dict):
+        return None
+    return next((arguments[key] for key in PATH_ARGUMENTS if isinstance(arguments.get(key), str)), None)
 
 
 def blocked_permission(item):
@@ -83,6 +131,8 @@ class GrokEvents:
         self.initialized = False
         self.session_mismatch = False
         self.children = {}
+        self.child_sessions = {}
+        self.native_session = None
         self.acp_text = None
         self.media = {}
         self.status = "inProgress"
@@ -103,16 +153,24 @@ class GrokEvents:
             self.put({"id": identity, "type": "reasoning", "summary": [], "content": [block.get("thinking", "")]})
             return identity
         elif kind in ("tool_use", "server_tool_use"):
-            name = block["name"]
-            arguments = block.get("input", {})
-            item = {"id": block["id"], "type": "dynamicToolCall", "tool": name, "arguments": arguments, "status": "inProgress"}
-            if name in ("Bash", "run_terminal_cmd", "run_terminal_command"):
-                item.update(type="commandExecution", command=arguments.get("command", name), aggregatedOutput="")
-            elif "__" in name:
-                item.update(type="mcpToolCall", server=name.split("__", 1)[0])
-            self.put({**item, **{key: value for key, value in self.items.get(item["id"], {}).items()
-                                if key in ("result", "status", "contentItems", "aggregatedOutput")}})
+            arguments = block.get("input") if isinstance(block.get("input"), dict) else {}
+            item = {"id": block["id"], "arguments": arguments, "status": "inProgress", **classify_tool(block.get("name"), arguments)}
+            previous = self.items.get(item["id"], {})
+            self.put({**item, **{key: previous[key] for key in ("result", "status", "contentItems", "aggregatedOutput") if key in previous}})
+            self.observe_tool(item["tool"], item.get("server"))
+            if str(item["tool"]).casefold() in DELEGATION_TOOLS:
+                self.child(item["id"], self)
             return item["id"]
+
+    def observe_tool(self, name, server=None):
+        if isinstance(name, str) and name and name not in ("use_tool", "CallDynamicTool"):
+            tools = self.inventory.setdefault("tools", [])
+            if name not in tools and len(tools) < 64:
+                tools.append(name)
+        if isinstance(server, str) and server:
+            servers = self.inventory.setdefault("mcp_servers", [])
+            if not any(isinstance(item, dict) and item.get("name") == server for item in servers) and len(servers) < 64:
+                servers.append({"name": server, "status": "used"})
 
     def observe_usage(self, message):
         usage = prompt_usage(message, self.inventory.get("context_window"))
@@ -138,9 +196,12 @@ class GrokEvents:
         if not isinstance(arguments, dict):
             return
         updated = {**item, "arguments": arguments}
-        if item["type"] == "commandExecution" and isinstance(arguments.get("command"), str):
+        if item.get("tool") in ("use_tool", "CallDynamicTool"):
+            updated.update(classify_tool(item.get("tool"), arguments))
+        elif updated.get("type") == "commandExecution" and isinstance(arguments.get("command"), str):
             updated["command"] = arguments["command"]
         self.put(updated)
+        self.observe_tool(updated.get("tool"), updated.get("server"))
 
     def partial(self, event):
         kind, index = event.get("type"), event.get("index", 0)
@@ -210,18 +271,30 @@ class GrokEvents:
         else:
             item["contentItems"] = [{"type": "inputText", "text": output}]
         self.put(item)
-        if isinstance(content, list):
-            images = [block["source"] for block in content if isinstance(block, dict) and block.get("type") == "image"
-                      and isinstance(block.get("source"), dict) and block["source"].get("type") == "base64"
-                      and isinstance(block["source"].get("data"), str)][:20]
-            if images:
-                self.media[item["id"]] = [{"type": "image", "data": image["data"], "mimeType": image.get("media_type") or "image/png"}
-                                          for image in images]
-        path = item.get("arguments", {}).get("path") or item.get("arguments", {}).get("file_path")
-        if (not failed and isinstance(path, str) and item.get("tool") in ("Read", "read_file")
-                and isinstance(content, list) and any(part.get("type") == "image" for part in content)
-                and path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))):
+        images = image_payloads(content if isinstance(content, list) else [])
+        if images:
+            self.media[item["id"]] = images
+        path = tool_path(item.get("arguments"))
+        if (not failed and isinstance(path, str) and str(item.get("tool") or "").casefold() in ("read", "read_file")
+                and images and path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))):
             self.put({"id": item["id"] + "-image", "type": "imageView", "path": path})
+        self.note_child_session(item.get("id"), content)
+
+    def note_child_session(self, call_id, content):
+        tool = self.items.get(call_id) or {}
+        if str(tool.get("tool") or "").casefold() not in DELEGATION_TOOLS or not isinstance(call_id, str):
+            return
+        text = tool_text(content)
+        try:
+            parsed = json.loads(text) if text[:1] in "{[" else None
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            return
+        found = next((parsed[key] for key in ("subagent_id", "child_session_id", "agent_id", "session_id")
+                      if isinstance(parsed.get(key), str) and parsed[key]), None)
+        if found:
+            self.child_sessions[found] = call_id
 
     def owner(self, call_id):
         if call_id in self.items:
@@ -299,19 +372,43 @@ class GrokEvents:
                 self.usage = snapshot({"total_tokens": used}, size)
                 self.usage_dirty = True
 
+    def route_child_update(self, update, session_id):
+        parent = update.get("parentToolCallId")
+        meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+        if not isinstance(parent, str) or not parent:
+            parent = meta.get("parentToolCallId") or meta.get("x.ai/parentToolCallId")
+        call_id = parent if isinstance(parent, str) and parent else self.child_sessions.get(session_id)
+        if not isinstance(call_id, str) or not call_id:
+            return False
+        tool = (self.owner(call_id) or self).items.get(call_id) or self.items.get(call_id) or {}
+        delegated = str(tool.get("tool") or "").casefold() in DELEGATION_TOOLS or call_id in self.child_sessions.values()
+        if not delegated:
+            return False
+        owner = self.owner(call_id) or self
+        self.child(call_id, owner).acp_update(update)
+        return True
+
     def feed(self, event, session_id):
         kind = event.get("type")
+        self.native_session = session_id
         if (call_id := event.get("parent_tool_use_id")) and kind in ("assistant", "stream_event", "user"):
             owner = self.owner(call_id) or self
             self.child(call_id, owner).feed({**event, "parent_tool_use_id": None, "session_id": None}, session_id)
+            return
+        if kind == "acp_update":
+            update = event.get("update") or {}
+            observed = event.get("session_id")
+            if self.route_child_update(update, observed):
+                return
+            if observed and session_id and observed != session_id:
+                return
+            self.acp_update(update)
             return
         observed = event.get("session_id")
         if observed and observed != session_id:
             self.session_mismatch = True
             return
-        if kind == "acp_update":
-            self.acp_update(event["update"])
-        elif kind == "acp_permission_refusal":
+        if kind == "acp_permission_refusal":
             self.acp_text = None
             call = event.get("toolCall") or {}
             item = self.items.get(call.get("toolCallId")) or {}
