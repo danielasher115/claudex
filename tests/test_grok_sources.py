@@ -1,8 +1,9 @@
 import json
+from pathlib import Path
 
 from codex_sessions.grok_events import GrokEvents, classify_tool, image_payloads
-from codex_sessions.grok_sources import companions, evidence
-from codex_sessions.server import source_items
+from codex_sessions.grok_sources import companions, evidence, resolve_path
+from codex_sessions.server import _path_message, source_items
 
 
 def test_mcp_wrapper_and_image_bytes_keep_their_dashboard_shape():
@@ -38,6 +39,32 @@ def test_tool_evidence_becomes_files_images_and_links_without_the_output_text(tm
     files, images, links = evidence(read, str(tmp_path))
     assert files == [str((tmp_path / "notes.md").resolve())]
     assert images == [] and links == []
+
+
+def test_windows_paths_normalize_to_basename_labels_without_file_text(tmp_path):
+    notes = r"C:\repo\notes.md"
+    older = r"C:\repo\older.md"
+    resolved = resolve_path(notes, tmp_path)
+    assert resolved and Path(resolved).name == "notes.md"
+    assert resolved == resolve_path("C:/repo/notes.md", tmp_path)
+    assert resolve_path(r".playwright-mcp\shot.png", tmp_path) == resolve_path(".playwright-mcp/shot.png", tmp_path)
+    message = _path_message({"id": "t:edit", "turn_id": "t"}, [older, "/repo/notes.md"])
+    assert message["text"] == f"[older.md]({older})\n[notes.md](/repo/notes.md)"
+    files, images, links = evidence({
+        "id": "read-1", "type": "dynamicToolCall", "tool": "read_file",
+        "arguments": {"target_file": notes},
+        "contentItems": [{"type": "inputText", "text": "SECRET FILE BODY"}],
+    }, tmp_path)
+    assert files == [resolved] and images == [] and links == []
+    assert "SECRET" not in json.dumps((files, images, links))
+    projected = source_items([{
+        "id": "t:read", "turn_id": "t", "type": "dynamicToolCall", "tool": "read_file",
+        "arguments": {"target_file": r"C:\repo\SECRET.txt"},
+        "contentItems": [{"type": "inputText", "text": "PRIVATE FILE BODY"}],
+        "public_paths": [notes],
+    }], include_changes=False)
+    assert projected == [{"id": "t:read:file", "type": "agentMessage", "turn_id": "t", "text": f"[notes.md]({notes})"}]
+    assert "PRIVATE" not in json.dumps(projected) and "SECRET" not in json.dumps(projected)
 
 
 def test_source_projection_publishes_tool_paths_and_hides_tool_text():

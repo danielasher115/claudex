@@ -26,7 +26,7 @@ def _path_message(item, paths):
     for path in paths:
         if not isinstance(path, str) or not path or len(path) > 4096 or "\n" in path or "\x00" in path:
             continue
-        name = path.rstrip("/").rsplit("/", 1)[-1] or path
+        name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or path
         links.append(f"[{name}]({path})")
     if not links:
         return None

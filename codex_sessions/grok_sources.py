@@ -24,8 +24,8 @@ def clean_url(value):
 def resolve_path(value, cwd):
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not text or len(text) > 4096 or "\x00" in text or "\n" in text or "\\" in text[1:]:
+    text = value.strip().replace("\\", "/")
+    if not text or len(text) > 4096 or "\x00" in text or "\n" in text:
         return None
     if "://" in text or text.startswith(("#", "?")):
         return None
