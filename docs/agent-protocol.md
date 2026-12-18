@@ -13,6 +13,7 @@ in the dashboard. Codex workers use native Codex subagents for their own delegat
 | `agents.launch` | Start a root or delegated child agent asynchronously |
 | `agents.send` | Steer an active turn by default, or queue a new turn when idle |
 | `agents.steer` | Send an existing queued message into a specified active turn |
+| `agents.respond_permission` | Answer one pending approval on an exact live Grok turn |
 | `agents.status` | Inspect runtime state, pending messages, children, and context inheritance |
 | `agents.attach` | Recover an existing thread's current state and task handles without starting, resuming, or adopting it |
 | `agents.wait` | Wait up to 60 seconds for a specified message or turn |
@@ -171,6 +172,12 @@ MCP task result includes `permission_block` with the tool and the terminal state
 a one-time refusal, Claudex declines the call. If Grok cancels its native prompt as a result, Claudex sends one continuation in
 the same session without retrying the blocked action. The parent can see the latest refusal in `agents_status`, `tasks/get`, and
 the result.
+
+Enable `relay_permissions: true` at launch or with `agents_set_model` for subsequent turns. When Grok requests approval through
+ACP, `agents_wait` returns `waiting_on_approval` with the exact action and request ID. The parent can send the user-approved
+`allow_once` decision or `reject_once` via `agents_respond_permission`, using the supplied thread, turn, and request IDs.
+Unanswered requests are refused after two minutes. The relay handles native approval requests and leaves the sandbox,
+explicit denials, and existing permission rules in effect.
 
 Grok edits with recorded patch data appear in Changes as they arrive, including edits to Git-ignored files. Compact results show one
 row per file. Full detail retains the individual recorded edits. Git workspace comparison captures changes made through shell tools.

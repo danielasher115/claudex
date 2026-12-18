@@ -72,7 +72,13 @@ send the next iteration. The current turn retains its original mode. Use `sandbo
 configured browser MCP with its native tool search and use the browser's navigation, snapshot, interaction, or screenshot tools.
 Auto Review follows Grok policy and can deny a call. For AWS CLI and other programs, use the installed runtime's credentials and rules.
 
-When a live Grok turn requests approval, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
+For a Grok task where the parent can review tool requests, launch with `relay_permissions:true`. For a saved thread, call
+`agents_set_model` with `relay_permissions:true` and send a new turn. Use `agents_wait` on the exact turn. If it returns
+`waiting_on_approval`, inspect the full native action, then call `agents_respond_permission` with the thread ID, turn ID,
+request ID, and `decision:"allow_once"` or `decision:"reject_once"`. Approve only an exact action the user has authorized.
+Ask the user if their authorization is unclear. Unanswered requests are refused after two minutes.
+
+Without relay, Claudex selects a one-time refusal if Grok offers one. Check the parent task status or
 `agents_status` for the refusal. When the refusal cancels the native prompt, Claudex tries one continuation in the same saved
 session and tells Grok to respect the refusal. If the turn ends because a tool required interactive approval, the result includes
 `permission_block` with the tool name. Use the same session for a follow-up when ready.
@@ -322,4 +328,4 @@ The HTTP/CLI protocol names the same narrow operation `agents.cancel`.
 
 Preserve a stable UUID `request_id` when retrying the same launch or message. An `uncertain` result needs inspection of the recorded
 conversation, not a fresh launch. A transport disconnect does not mean the daemon stopped or rejected the work.
-The gateway must stay running to service external parent operations. Approval waits require the original Codex approval client.
+The gateway must stay running to service external parent operations. Codex approval waits require the original approval client. Grok approval relay is available on live workspace turns.

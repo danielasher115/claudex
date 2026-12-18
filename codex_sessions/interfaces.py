@@ -8,6 +8,7 @@ PROPERTIES = {
     "provider": {"type": "string", "enum": ["codex", "grok"], "description": "Defaults to Codex. Choose grok to use the native Grok CLI with its own auth and persisted conversations."},
     "name": {"type": "string"}, "cwd": {"type": "string"}, "model": {"type": "string", "description": "Use a family name from models_list, such as astra, sol, luna or terra. It selects the latest advertised model in that family. Use an exact versioned ID only if the user asks for a specific version. Omit for the runtime default. With provider=grok, use grok for the Grok CLI default or pass a specific native Grok model ID."},
     "permission_mode": {"type": "string", "enum": ["dontAsk", "auto"], "description": "Grok only. Auto selects native Auto Review for shell and MCP tools; the sandbox and native policies still apply. Omit for allowlisted tools."},
+    "relay_permissions": {"type": "boolean", "description": "Grok only. Hold native one-time approval requests for the parent to review with agents_wait and agents_respond_permission."},
     "sandbox": {"type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"]},
     "approval-policy": {"type": "string"}, "developer-instructions": {"type": "string"}, "base-instructions": {"type": "string"},
     "config": {"type": "object"}, "effort": {"type": "string", "description": "Defaults to high. The Astra Fable/Opus and Sol Opus/Sonnet role comparisons assume the highest supported effort from models_list. Use an advertised native effort when overriding; children inherit an explicit parent effort."}, "output_schema": {"type": "object"},
@@ -56,9 +57,15 @@ def tools(native=False):
                        "description": "Save a model, effort, or Grok permission mode for the next Claudex turn on this thread. The active turn continues. Change model or effort only when requested or clearly preferable to a fresh session, since the change can incur a new cache write.",
                        "inputSchema": {"type": "object", "properties": {**thread, "model": PROPERTIES["model"],
                            "effort": {"type": "string", "description": "A reasoning effort advertised for this model by models_list."},
+                           "relay_permissions": PROPERTIES["relay_permissions"],
                            "permission_mode": {"type": "string", "enum": ["dontAsk", "auto"],
                                                "description": "Grok only. Save the approval policy for subsequent turns without changing model or effort."}},
                            "required": ["thread_id"], "additionalProperties": False}})
+        result.append({"name": "agents_respond_permission",
+                       "description": "Answer a live Grok permission request once. Inspect its exact action first. Approve only within the user's authority. A denial or timeout leaves Grok free to continue with permitted actions.",
+                       "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"},
+                           "request_id": {"type": "string"}, "decision": {"type": "string", "enum": ["allow_once", "reject_once"]}},
+                           "required": ["thread_id", "turn_id", "request_id", "decision"], "additionalProperties": False}})
         result.append({"name": "agents_cancel", "description": "Cancel only the exact original turn_id or queued message_id. Does not stop newer work or clear other queued messages. Use agents_stop for a whole agent/group.",
                        "inputSchema": {"type": "object", "properties": {**thread, "turn_id": {"type": "string"}, "message_id": {"type": "string"}}, "required": ["thread_id"], "additionalProperties": False}})
         result.append({"name": "agents_transcript", "description": "Read a page of recorded agent history. Pass next_cursor as cursor to load older turns.",

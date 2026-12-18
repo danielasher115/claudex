@@ -28,9 +28,12 @@ class SessionModels:
     async def set(self, session_id, params):
         requested_model, requested_effort = params.get("model"), params.get("effort")
         permission_mode = params.get("permission_mode")
+        relay = params.get("relay_permissions")
+        if "relay_permissions" in params and type(relay) is not bool:
+            raise ValueError("relay_permissions must be a boolean")
         model_change = any(value is not None for value in (requested_model, requested_effort))
-        if not model_change and permission_mode is None:
-            raise ValueError("Choose a model, reasoning effort, or Grok permission mode")
+        if not model_change and permission_mode is None and relay is None:
+            raise ValueError("Choose a model, reasoning effort, or Grok approval setting")
         for value in (requested_model, requested_effort):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError("Model and reasoning effort must be nonempty strings")
@@ -42,14 +45,19 @@ class SessionModels:
             if not session["can_send"]:
                 raise ValueError(session.get("reason") or "This session is unavailable for settings changes")
             request = None
-            if permission_mode is not None:
+            if permission_mode is not None or relay is not None:
                 if session.get("provider") != "grok":
-                    raise ValueError("permission_mode can only be changed for Grok sessions")
+                    raise ValueError("Permission mode and relay can only be changed for Grok sessions")
+                if relay and session.get("sandbox") == "read-only":
+                    raise ValueError("Grok approval relay requires a live workspace turn")
                 agent = self.service.protocol.agent(session_id)
                 if not agent:
                     raise ValueError("This Grok session is not managed by Claudex")
                 request = json.loads(agent["request_json"])
-                request["next_permission_mode"] = permission_mode
+                if permission_mode is not None:
+                    request["next_permission_mode"] = permission_mode
+                if relay is not None:
+                    request["relay_permissions"] = relay
             result = {"thread_id": session_id, "applies_to": "next_turn"}
             if model_change:
                 model, effort = await self.resolve(session_id, session, requested_model, requested_effort)
@@ -62,7 +70,10 @@ class SessionModels:
                     )
                 if request is not None:
                     self.db.execute("UPDATE agents SET request_json=? WHERE session_id=?", (json.dumps(request), session_id))
-                    result["permission_mode"] = permission_mode
+                    if permission_mode is not None:
+                        result["permission_mode"] = permission_mode
+                    if relay is not None:
+                        result["relay_permissions"] = relay
             self.service.changed(session_id)
             return result
 

@@ -22,6 +22,13 @@ def permission_tool(*candidates):
                  and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name)), "tool call")
 
 
+def native_approval_refusal(raw):
+    text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+    text = text[:8192].lower()
+    return ("no one can approve this action in a non-interactive session" in text
+            or "the approval ended without an answer" in text and "approval was dismissed" in text)
+
+
 def blocked_permission(item):
     if item.get("status") != "failed":
         return None
@@ -32,7 +39,8 @@ def blocked_permission(item):
     if not (re.search(r"\b(?:headless|non[- ]interactive)\b", text)
             and re.search(r"\b(?:approval|approve|permission)\b", text)):
         return None
-    tool = permission_tool(item.get("tool"))
+    native_mcp = re.search(r"User rejected MCP: ([a-zA-Z0-9_.-]+)", tool_text(native)[:2048])
+    tool = permission_tool(native_mcp[1] if native_mcp else item.get("tool"))
     return {
         "tool": tool,
         "state": "turn_ended",
@@ -280,6 +288,11 @@ class GrokEvents:
                     content = [block for block in content if block.get("type") != "text"]
                     content.insert(0, {"type": "text", "text": tool_text(output)})
                 self.complete_tool({"tool_use_id": identity, "is_error": status == "failed", "content": content})
+                if status == "failed" and (block := blocked_permission(self.items.get(identity, {}))):
+                    tool = block["tool"]
+                    self.put({"id": "permission-notice", "type": "permissionNotice", "notice": {
+                        "tool": tool, "state": "refused", "message": f"Grok's native runtime refused approval for {tool}."
+                    }})
         elif kind == "usage_update":
             used, size = update.get("used"), update.get("size")
             if type(used) is int and used >= 0:

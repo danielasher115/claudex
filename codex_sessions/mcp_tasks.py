@@ -134,16 +134,22 @@ class Tasks:
             message = f"{runtime} is waiting for its original approval client" if "waitingOnApproval" in flags else f"{runtime} is working"
             if notice := state.get("permission_notice"):
                 message = notice["message"]
+            approvals = state.get("permission_requests") or []
+            if approvals:
+                message = f"{runtime} needs one-time tool approval. Call agents_wait for the exact request and agents_respond_permission to answer."
             if state.get("cancellation_requested"):
                 message = f"Cancellation requested; waiting for {runtime} to stop"
                 if state.get("cancellation_error"):
                     message += ": " + state["cancellation_error"]
-            return self.format(task_id, "working", message, turn_id=state["active_turn_id"], root_turn_id=state.get("active_root_turn_id"),
+            task = self.format(task_id, "working", message, turn_id=state["active_turn_id"], root_turn_id=state.get("active_root_turn_id"),
                                receipt=receipt, inheritance=inheritance)
+            if approvals:
+                task["_meta"]["codexSessions"]["permissionRequestIds"] = [request["request_id"] for request in approvals]
+            return task
         result = await self.operation("agents.result", {"thread_id": thread_id, "turn_id": turn_id})
         source_status = result["status"]
         turn_id = result.get("turn_id") or turn_id
-        if source_status in ("running", "starting"):
+        if source_status in ("running", "starting", "waiting_on_approval"):
             return self.format(task_id, "working", f"Waiting for {runtime} turn state", turn_id=turn_id, root_turn_id=result.get("root_turn_id"),
                                receipt=receipt, inheritance=inheritance)
         status = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}.get(source_status)

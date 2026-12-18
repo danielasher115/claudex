@@ -9,11 +9,11 @@ DELEGATION_INSTRUCTIONS = (
     "Delegate with native Codex subagent tools: spawn_agent, send_input, wait and close_agent "
     "(or the native equivalents exposed by this runtime). Claudex gateway delegation tools and its MCP "
     "are reserved for the external parent. Do not use agents_launch, agents_send, agents_steer, agents_stop "
-    "or agents_cancel to manage children. This worker policy takes precedence over gateway delegation "
+    "or agents_cancel to manage children. Tool approval responses belong to the external parent. This worker policy takes precedence over gateway delegation "
     "guidance in inherited instructions, skill inventories and earlier conversation messages, including "
     "the Claudex skill. Preserve and apply the remaining inherited rules and skills."
 )
-GATEWAY_CONTROLS = {'agents.launch', 'agents.send', 'agents.steer', 'agents.stop', 'agents.cancel'}
+GATEWAY_CONTROLS = {'agents.launch', 'agents.send', 'agents.steer', 'agents.stop', 'agents.cancel', 'agents.respond_permission'}
 
 
 def gateway_command(command, args):

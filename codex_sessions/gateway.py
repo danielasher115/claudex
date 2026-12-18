@@ -279,6 +279,11 @@ class Gateway:
         if agent:
             request = json.loads(agent["request_json"])
             if is_grok(session_id):
+                next_relay = request.get("relay_permissions", False)
+                active_relay = self.grok.active_permission_relay(session_id)
+                session["relay_permissions"] = next_relay if active_relay is None else active_relay
+                if active_relay is not None and active_relay != next_relay:
+                    session["next_relay_permissions"] = next_relay
                 next_mode = configured_permission_mode(request)
                 active_mode = self.grok.active_permission_mode(session_id)
                 session["permission_mode"] = active_mode or next_mode

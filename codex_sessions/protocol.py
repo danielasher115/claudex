@@ -116,6 +116,9 @@ class Protocol:
             return self.children(session_id)
         if method == "agents.set_model":
             return await self.service.session_models.set(session_id, params)
+        if method == "agents.respond_permission":
+            return self.service.grok.respond_permission(session_id, params.get("turn_id"), params.get("request_id"),
+                                                        params.get("decision"))
         if method == "agents.send":
             message = {**params, "text": params.get("text", params.get("prompt", "")), "request_id": params.get("request_id") or str(uuid.uuid4())}
             if message.get("mode") != "queue":
@@ -268,10 +271,12 @@ class Protocol:
     async def status(self, session_id):
         session = await self.service.session(session_id, fresh=True)
         agent = self.agent(session_id)
+        approvals = self.service.grok.permission_requests(session_id, session.get("active_turn_id")) if is_grok(session_id) else []
         return {"thread_id": session_id, "status": session["status"], "active_turn_id": session.get("active_turn_id"), "name": agent["name"] if agent else session["title"], "parent_id": agent["parent_id"] if agent else None,
                 "cwd": session["cwd"], "model": session["model"], "flags": session.get("flags", []), "children": self.children(session_id), "messages": session.get("messages", []), "inherited_context": session.get("inherited_context"),
                 "can_send": session.get("can_send", False), "reason": session.get("reason"),
-                **{key: session[key] for key in ("permission_mode", "next_permission_mode") if key in session},
+                **{key: session[key] for key in ("permission_mode", "next_permission_mode", "relay_permissions", "next_relay_permissions") if key in session},
+                **({"permission_requests": approvals} if approvals else {}),
                 **({"permission_notice": session["permission_notice"]} if session.get("permission_notice") else {}),
                 "provider": session.get("provider", "codex"), "can_steer": session.get("can_steer", True),
                 "effort": session.get("effort"), "next_turn_settings": session.get("next_turn_settings"),
@@ -327,6 +332,11 @@ class Protocol:
             raise
         if not turn:
             return {"thread_id": session_id, "status": "starting", "report": "", "children": self.children(session_id), "inherited_context": inheritance}
+        if is_grok(session_id) and turn.get("status") == "inProgress":
+            approvals = self.service.grok.permission_requests(session_id, turn["id"])
+            if approvals:
+                return {"thread_id": session_id, "turn_id": turn["id"], "status": "waiting_on_approval",
+                        "permission_requests": approvals}
         workspace_changes = await self.service.changes.finish(session_id, turn)
         replies = [i for i in turn.get("items", []) if i.get("type") == "agentMessage"]
         final = [i.get("text", "") for i in replies if i.get("phase") == "final_answer"]
@@ -436,7 +446,12 @@ class Protocol:
             if provider == "codex" and not preferred_model and (inherited_name in ("sonnet", "opus", "haiku", "fable") or re.search(r"(?:^|[.:])claude-(sonnet|opus|haiku|fable)-", inherited_name)):
                 preferred_model = inherited_name
             permission_mode = None
+            relay_permissions = body.get("relay_permissions", parent_request.get("relay_permissions", False))
+            if type(relay_permissions) is not bool:
+                raise ValueError("relay_permissions must be a boolean")
             if provider == "grok":
+                if relay_permissions and sandbox == "read-only":
+                    raise ValueError("Grok approval relay requires a live workspace turn. Read-only turns use the headless tool filter.")
                 permission_mode = body.get("permission_mode", configured_permission_mode(parent_request))
                 if permission_mode not in GROK_PERMISSION_MODES:
                     raise ValueError("Grok permission_mode must be dontAsk or auto")
@@ -451,8 +466,8 @@ class Protocol:
                         context.setdefault("warnings", []).append(f"Claude effort {inherited_effort} uses the Grok CLI default; pass a supported Grok effort for an override.")
                 model_info = {"efforts": []}
             else:
-                if "permission_mode" in body:
-                    raise ValueError("permission_mode selects Grok approvals. Codex uses approval-policy.")
+                if "permission_mode" in body or "relay_permissions" in body:
+                    raise ValueError("permission_mode and relay_permissions select Grok approvals. Codex uses approval-policy.")
                 model, effort, model_info = await self.codex_launch_model(preferred_model, body, parent_request, context)
             params = {"cwd": str(cwd), "sandbox": sandbox, "experimentalRawEvents": False, "model": model}
             for source, target in [("approval-policy", "approvalPolicy"), ("developer-instructions", "developerInstructions"), ("base-instructions", "baseInstructions")]:
@@ -475,7 +490,7 @@ class Protocol:
                 stored = {**parent_request, **body, "attachments": ids, "model": model, "requested_model": requested_model,
                           "effort": effort, "context": context, "inherit_context": inherit_context, "provider": provider,
                           **({"inherit": selection} if selection else {}),
-                          **({"permission_mode": permission_mode} if permission_mode else {})}
+                          **({"permission_mode": permission_mode, "relay_permissions": relay_permissions} if permission_mode else {})}
                 stored.pop("next_permission_mode", None)
                 self.service.db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?,?,?,?,?,?,0)", (session_id, parent_id, name, depth, max_depth, max_children, sandbox, str(cwd), None, time.time(), json.dumps(stored)))
                 self.service.db.execute("INSERT OR IGNORE INTO managed VALUES (?)", (session_id,))

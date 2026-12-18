@@ -208,6 +208,24 @@ class Grok:
                         (session_id, native_id, time.time(), model, effort, prompt.replace("\n", " ")[:240]))
         return session_id
 
+    def permission_requests(self, session_id, turn_id):
+        run, acp = self.running.get(session_id), self.acp_runs.get(session_id)
+        return acp.permissions.requests() if run and run.id == turn_id and acp and acp.active else []
+
+    def respond_permission(self, session_id, turn_id, request_id, decision):
+        run, acp = self.running.get(session_id), self.acp_runs.get(session_id)
+        if not run or run.id != turn_id or not acp or not acp.active or run.stopped.is_set():
+            raise ValueError("This Grok turn has no live approval channel.")
+        acp.permissions.answer(request_id, decision)
+        return {"thread_id": session_id, "turn_id": turn_id, "request_id": request_id,
+                "decision": decision, "status": "accepted"}
+
+    def active_permission_relay(self, session_id):
+        if session_id not in self.running:
+            return None
+        acp = self.acp_runs.get(session_id)
+        return bool(acp and acp.relay_permissions)
+
     def active_permission_mode(self, session_id):
         active = self.running.get(session_id)
         return active.permission_mode if active else None
@@ -392,6 +410,7 @@ class Grok:
             model, effort = request["model"], request.get("effort")
         sandbox = SANDBOXES[agent["sandbox"]]
         mode = configured_permission_mode(request)
+        relay = request.get("relay_permissions", False)
         args = ["--cwd", agent["cwd"], "--permission-mode", mode, "--sandbox", sandbox]
         if sandbox == "workspace":
             args.extend(("--allow", "Edit(./**)", "--allow", "Write(./**)"))
@@ -431,9 +450,11 @@ class Grok:
         if sandbox != "read-only":
             try:
                 acp = await GrokAcp.open(executable, args, agent["cwd"], env,
-                                         native_id if row["initialized"] else None, model_args, mode)
-            except (RpcError, OSError, TimeoutError):
-                pass
+                                         native_id if row["initialized"] else None, model_args, mode,
+                                         relay_permissions=relay)
+            except (RpcError, OSError, TimeoutError) as exc:
+                if relay:
+                    raise RpcError("Grok could not start the live approval channel. Check the Grok CLI or disable relay_permissions.", -32602) from exc
         if acp:
             process = acp.process
             native_id = acp.session_id
