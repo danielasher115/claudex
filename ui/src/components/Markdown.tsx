@@ -2,6 +2,8 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type ExtraProps } 
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { Children, isValidElement, useContext, type ComponentProps, type ReactNode } from "react";
+import { TerminalContext } from "./TerminalContext";
+import { SquareTerminal } from "lucide-react";
 import { CopyButton } from "./shared";
 import { FileLink, fileLinkName, isLocalFileLink, MediaPreviewContext, useFileReference } from "./FileLinks";
 
@@ -46,5 +48,8 @@ function plainText(node: ReactNode): string {
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {
-  return <div className="group/code relative"><pre>{children}</pre><div className="absolute right-2 top-2 rounded-md bg-code opacity-0 group-hover/code:opacity-100 focus-within:opacity-100"><CopyButton text={plainText(children).replace(/\n$/, "")} label="Copy code" /></div></div>;
+  const review = useContext(TerminalContext);
+  const code = Children.toArray(children)[0];
+  const shell = isValidElement<{ className?: string }>(code) && /\blanguage-(bash|sh|shell|zsh)\b/.test(code.props.className ?? "");
+  return <div className="group/code relative"><pre>{children}</pre><div className="absolute right-2 top-2 rounded-md bg-code opacity-0 group-hover/code:opacity-100 focus-within:opacity-100">{shell && review && <button type="button" className="icon-button" title="Review in new terminal" aria-label="Review in new terminal" onClick={() => review(plainText(children).trim())}><SquareTerminal className="size-3.5" /></button>}<CopyButton text={plainText(children).replace(/\n$/, "")} label="Copy code" /></div></div>;
 }

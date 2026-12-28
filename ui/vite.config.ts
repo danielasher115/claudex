@@ -5,6 +5,6 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: { outDir: "../codex_sessions/static", emptyOutDir: true },
-  server: { proxy: { "/api": "http://127.0.0.1:8766" } },
+  server: { proxy: { "/api": { target: "http://127.0.0.1:8766", ws: true } } },
   test: { environment: "jsdom" },
 });

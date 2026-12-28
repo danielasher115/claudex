@@ -157,6 +157,17 @@ Review the agent's recorded changes in a split diff:
 These two screenshots render the real frontend with fictional local data.
 [Regenerate them](docs/development.md#demo-screenshots) without starting Codex or making model requests.
 
+### Keep a shell running
+
+Open **Terminals** in the session header. For a managed Codex agent, turn on **Keep Codex shells alive** before the turn
+finishes. Claudex keeps the thread and its MCP servers loaded while Codex reports a background terminal. Turning it off
+allows idle cleanup, which can stop those processes. The switch is saved per session and defaults to off.
+
+For interactive work on WSL, Linux or macOS, install `tmux` in the gateway environment. Choose **New terminal** to start a
+local shell in the session workspace. **Detach** leaves it running. Use **Attach** to return or **End terminal** to stop it.
+These terminals run as your local user, independently of Codex and Grok. Use the terminal icon on a recorded command or a
+shell code block to review and run a fresh copy. Codex's native background terminal inventory supports viewing only.
+
 ## Use it from the CLI
 
 ```bash

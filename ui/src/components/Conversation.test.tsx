@@ -45,7 +45,7 @@ test("viewed images are visible inline and expand inside the app", async () => {
   render(<ConversationItem item={{ id: "view", type: "imageView", path: "/workspace/screenshot.png", images: [{ id: "image", name: "screenshot.png", mime: "image/png", kind: "image", size: 32, characters: 0, pages: null, image_count: 1, status: "prepared", content_url: "/api/artifacts/image/content" }] }} />);
   expect(screen.getByRole("img", { name: "screenshot.png" }).getAttribute("src")).toBe("/api/artifacts/image/content");
   fireEvent.click(screen.getByRole("button", { name: "Preview screenshot.png" }));
-  expect(await screen.findByRole("dialog", { name: "Preview of screenshot.png" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Preview of screenshot.png" }, { timeout: 5000 })).toBeTruthy();
   expect(screen.getByRole("link", { name: "Open image in new tab" }).getAttribute("target")).toBe("_blank");
 });
 

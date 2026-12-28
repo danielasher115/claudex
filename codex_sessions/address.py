@@ -14,7 +14,11 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from .terminals import exchange, same_origin
 
 from .lifecycle import describe, identity, operation, owner, ready, runtime, save_runtime
 from .platform import detached_process_options, file_lock, loopback_listener, spawned_server
@@ -75,7 +79,34 @@ def proxy_app(port):
                             if name not in {"connection", "transfer-encoding"}}
         return StreamingResponse(chunks(), status_code=response.status_code, headers=response_headers)
 
-    app = Starlette(routes=[Route("/{path:path}", forward, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])], lifespan=lifespan)
+    async def forward_terminal(socket):
+        if not same_origin(socket):
+            await socket.close()
+            return
+        path = socket.scope["raw_path"].decode("ascii")
+        async def to_browser():
+            async for data in backend:
+                await socket.send_bytes(data)
+
+        async def to_gateway():
+            while True:
+                data = await socket.receive()
+                if data["type"] == "websocket.disconnect":
+                    return
+                await backend.send(data["bytes"] if data.get("bytes") is not None else data["text"])
+
+        try:
+            async with connect(f"ws://127.0.0.1:{port}{path}", origin=upstream, proxy=None) as backend:
+                await socket.accept()
+                await exchange(to_browser(), to_gateway())
+        except (ConnectionClosed, OSError):
+            pass
+        finally:
+            if socket.client_state.name == "CONNECTED":
+                await socket.close()
+
+    app = Starlette(routes=[WebSocketRoute("/api/sessions/{session_id}/terminals/{terminal_id}", forward_terminal),
+                            Route("/{path:path}", forward, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])], lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["claudex.localhost", "127.0.0.1", "localhost", "[::1]"])
     return app
 

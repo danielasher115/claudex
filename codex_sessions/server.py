@@ -10,7 +10,9 @@ from starlette.applications import Starlette
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, StreamingResponse
-from starlette.routing import Route, Mount
+from starlette.routing import Route, Mount, WebSocketRoute
+
+from .terminals import Terminals
 from starlette.staticfiles import StaticFiles
 
 from .gateway import Gateway
@@ -135,6 +137,7 @@ def source_items(items, *, include_changes=True):
 def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
     service = Gateway(Path(home), socket, Path(data_dir), codex_token_file=codex_token_file)
     service.protocol.port = port
+    terminals = Terminals(service)
     context_usage = ContextUsage(service.history, service.details.token_usage)
 
     @asynccontextmanager
@@ -188,6 +191,10 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                     if path.endswith("/steer"):
                         return JSONResponse(await service.steer_queued(session_id, request.path_params["message_id"], body.get("expected_turn_id")))
                     return JSONResponse(service.cancel(session_id, request.path_params["message_id"]))
+                if path.endswith("/terminals"):
+                    return JSONResponse(await terminals.manage(session_id, body))
+                if path.endswith("/keep-shells"):
+                    return JSONResponse(await service.background_shells.set_keep(session_id, body.get("enabled")))
                 if path.endswith("/model-settings"):
                     return JSONResponse(await service.session_models.set(session_id, body))
                 if path.endswith("/stop"):
@@ -199,7 +206,10 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                 return JSONResponse(await service.details.get(session_id, refresh=request.query_params.get("refresh") == "1",
                                                               section=request.query_params.get("section", "all")))
             if path.endswith("/background-shells"):
-                return JSONResponse(await service.background_shells.get(session_id))
+                inventory = await service.background_shells.get(session_id)
+                return JSONResponse({**inventory, "interactive": bool(terminals.tmux),
+                                     "keep": service.background_shells.keeps(session_id),
+                                     "can_keep": bool(service.protocol.agent(session_id)) and not service.grok.owns(session_id)})
             if path.endswith("/history"):
                 return JSONResponse(await service.page(session_id, request.query_params.get("cursor")))
             if path.endswith("/sources"):
@@ -277,6 +287,9 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
               Route("/api/models", api), Route("/api/setup", api), Route("/api/sessions", api), Route("/api/sessions/{session_id}", api),
               Route("/api/sessions/{session_id}/view", api), Route("/api/sessions/{session_id}/details", api),
               Route("/api/sessions/{session_id}/background-shells", api),
+              Route("/api/sessions/{session_id}/terminals", api, methods=["POST"]),
+              Route("/api/sessions/{session_id}/keep-shells", api, methods=["POST"]),
+              WebSocketRoute("/api/sessions/{session_id}/terminals/{terminal_id}", terminals.attach),
               Route("/api/sessions/{session_id}/sources", api),
               Route("/api/sessions/{session_id}/files/preview", api, methods=["POST"]),
               Route("/api/sessions/{session_id}/history", api), Route("/api/sessions/{session_id}/messages", api, methods=["POST"]),

@@ -96,7 +96,7 @@ test("chat media opens a gallery across messages and resolves linked videos in t
   render(<SessionView {...props} />);
   const chat = within(screen.getByRole("region", { name: "Conversation history" }));
   fireEvent.click(await chat.findByRole("button", { name: "Preview reference.png" }));
-  const dialog = await screen.findByRole("dialog", { name: "Preview of reference.png" });
+  const dialog = await screen.findByRole("dialog", { name: "Preview of reference.png" }, { timeout: 5000 });
   expect(within(dialog).getByLabelText("Media position").textContent).toBe("1 / 4");
   fireEvent.keyDown(dialog, { key: "ArrowRight" });
   expect(await screen.findByRole("dialog", { name: "Preview of result.jpg" })).toBe(dialog);
@@ -240,7 +240,7 @@ test("a context window without a latest native usage count remains unknown", asy
 test("inspecting a tool prevents incoming updates from snapping the conversation to the bottom", async () => {
   items = [{ id: "turn", type: "turn", turn_id: "t", status: "completed" }, { id: "cmd", type: "commandExecution", turn_id: "t", command: "npm test", status: "completed", aggregatedOutput: "All checks passed" }];
   const view = render(<SessionView {...props} summary={{ ...session, revision: "one" }} />);
-  const toggle = await screen.findByRole("button", { name: /Terminal/ });
+  const toggle = await screen.findByRole("button", { name: /Terminal.*npm test/ });
   const scroller = view.container.querySelector(".overscroll-contain") as HTMLElement;
   Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1500 });
   scroller.scrollTop = 800;

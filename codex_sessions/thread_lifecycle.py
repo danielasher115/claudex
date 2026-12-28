@@ -119,6 +119,8 @@ class ThreadLifecycle:
             if thread.get('status', {}).get('type') != 'idle':
                 return
             await self.settle_start(sid, agent)
+            if await service.background_shells.should_retain(sid):
+                return
             result = await service.rpc.call('thread/unsubscribe', {'threadId': sid})
             if result.get('status') not in ('unsubscribed', 'notSubscribed', 'notLoaded'):
                 raise RpcError('Codex did not acknowledge thread/unsubscribe')
