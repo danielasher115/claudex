@@ -160,6 +160,8 @@ class GrokAcp:
         return self.prompt_task is not None and not self.prompt_task.done() and not self.reader.done()
 
     def begin(self, prompt):
+        self.interjections.clear()
+        self.permissions.tool_calls.clear()
         self.prompt_task = asyncio.create_task(self.prompt(prompt))
 
     async def prompt(self, content):

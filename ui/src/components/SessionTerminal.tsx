@@ -58,13 +58,13 @@ function Console({ url, close }: { url: string; close: () => void }) {
   </>;
 }
 
-export function SessionTerminal({ sessionId, cwd, close, initialCommand }: {
-  sessionId: string; cwd: string; close: () => void; initialCommand?: string;
+export function SessionTerminal({ sessionId, cwd, close, initialCommand, initialId }: {
+  sessionId: string; cwd: string; close: () => void; initialCommand?: string; initialId?: string;
 }) {
   const base = `/api/sessions/${encodeURIComponent(sessionId)}`;
   const [shells, setShells] = useState<Shell[]>([]);
-  const [native, setNative] = useState<{keep: boolean; can_keep: boolean; interactive: boolean}>();
-  const [attached, setAttached] = useState<string>();
+  const [native, setNative] = useState<{interactive: boolean}>();
+  const [attached, setAttached] = useState<string | undefined>(initialId);
   const [confirm, setConfirm] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -87,14 +87,11 @@ export function SessionTerminal({ sessionId, cwd, close, initialCommand }: {
     void refresh(controller.signal);
     return () => controller.abort();
   }, [attached, refresh]);
-  const change = async (action: "create" | "close" | "keep", id?: string) => {
+  const change = async (action: "create" | "close", id?: string) => {
     setBusy(true);
     setError("");
     try {
-      if (action === "keep" && native) {
-        const updated = await api<{keep: boolean}>(`${base}/keep-shells`, { enabled: !native.keep });
-        setNative({ ...native, keep: updated.keep });
-      } else if (action === "create") {
+      if (action === "create") {
         const opened = await api<Shell>(`${base}/terminals`, { action, command: draft?.trim() });
         setDraft(undefined);
         setAttached(opened.id);
@@ -116,12 +113,6 @@ export function SessionTerminal({ sessionId, cwd, close, initialCommand }: {
     {attached ? <Console url={`${base}/terminals/${attached}`} close={() => setAttached(undefined)} /> :
     <div className="space-y-5 p-5 text-sm">
       {!native && !error && <Loading label="Loading terminals" />}
-      {native?.can_keep && <label className="flex cursor-pointer items-start gap-4 border-b border-line pb-4">
-        <span className="flex-1 font-medium">Keep Codex shells alive
-          <span className="mt-1 block text-xs font-normal leading-relaxed text-muted">Keep this agent and its MCP servers loaded while a background shell is running. Native shells are view-only.</span>
-        </span>
-        <input type="checkbox" role="switch" className="mt-1 size-4 accent-emerald-500" checked={native.keep} disabled={busy} onChange={() => void change("keep")} />
-      </label>}
       {native?.interactive && <>
         <div>
           <h3 className="font-medium">Persistent terminals</h3>

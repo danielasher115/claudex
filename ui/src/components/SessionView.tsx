@@ -57,7 +57,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
   const deferredFind = useDeferredValue(find.trim().toLowerCase());
   const [expanded, setExpanded] = useState<boolean | undefined>();
   const [info, setInfo] = useState(false);
-  const [terminal, setTerminal] = useState<{ command?: string }>();
+  const [terminal, setTerminal] = useState<{ command?: string; id?: string }>();
   const reviewCommand = useCallback((command: string) => setTerminal({ command }), []);
   const [modelSettings, setModelSettings] = useState(false);
   const [reviewRun, setReviewRun] = useState<string | null>(null);
@@ -426,7 +426,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       <button className="icon-button" aria-label="Terminals" title="Terminals and shell retention" onClick={() => setTerminal({})}><SquareTerminal className="size-4" /></button>
       {session?.status === "active" && session.can_stop !== false && <button className="secondary-button mr-2 !border-transparent !bg-transparent !text-ink" aria-label="Stop agent" disabled={stopping} onClick={() => void stop()}><Square className="size-3 fill-current" />{stopping ? "Stopping..." : "Stop"}</button>}{!onReviewChanges && <button className="icon-button" aria-label="Review changes" title="Review run changes" onClick={() => reviewChanges(runs.at(-1)?.id)}><FileDiff className="size-4" /></button>}<button className="icon-button" aria-label="Search conversation" title="Find in conversation (Ctrl F)" onClick={() => { setSearchOpen(!searchOpen); requestAnimationFrame(() => search.current?.focus()); }}><Search className="size-4" /></button><button className="icon-button hidden sm:flex" aria-label={expanded ? "Collapse tools" : "Expand tools"} title={expanded ? "Collapse tools" : "Expand tools"} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronsDownUp className="size-4" /> : <ChevronsUpDown className="size-4" />}</button>{!embedded && <button className="icon-button" aria-label={isPinned ? "Unpin session" : "Pin session"} title={isPinned ? "Unpin session" : "Pin session"} onClick={togglePin}><Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} /></button>}<button className={`icon-button ${info ? "bg-hover" : ""}`} aria-label="Session details" aria-expanded={info} title="Session details" onClick={() => setInfo(!info)}><Info className="size-4" /></button></div></header>
     {terminal && active && session && <Suspense fallback={<Loading label="Opening terminals" />}>
-      <SessionTerminal key={id} sessionId={id} cwd={session.cwd} initialCommand={terminal.command} close={() => setTerminal(undefined)} />
+      <SessionTerminal key={id} sessionId={id} cwd={session.cwd} initialCommand={terminal.command} initialId={terminal.id} close={() => setTerminal(undefined)} />
     </Suspense>}
     {reviewRun !== null && <Suspense fallback={<Loading label="Opening changes" />}><Changes runs={runs} initialRun={reviewRun} close={() => setReviewRun(null)} /></Suspense>}
     {modelSettings && session && <Suspense fallback={<Loading label="Opening model settings" />}><SessionModelSettings session={session}
@@ -479,7 +479,7 @@ export function SessionView({ id, summary, connected, onChange, pinned: isPinned
       <AttachmentFeedback attachments={attachments} />
       {latestFiles && latestFiles.length > 0 && <div className="mb-3 flex justify-center"><button type="button" className="inline-flex items-center gap-2 rounded-full border border-line bg-panel px-3.5 py-2 text-xs text-muted transition-colors hover:bg-hover" aria-label="Review latest file changes" onClick={() => reviewChanges(reviewFiles ? undefined : latestChanges?.id)}><span>{latestFiles.length} {reviewFiles ? `file change${latestFiles.length === 1 ? "" : "s"}` : `file${latestFiles.length === 1 ? "" : "s"} changed`}</span><ChangeCounts files={latestFiles} /></button></div>}
       <div className="composer-shell-group">
-      <BackgroundShells sessionId={id} enabled={active} reviewCommand={reviewCommand} />
+      <BackgroundShells key={id} sessionId={id} enabled={active} reviewCommand={reviewCommand} attach={terminalId => setTerminal({ id: terminalId })} />
       <div className="composer" onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void attachments.upload(e.dataTransfer.files); }}>
         <AttachmentPicker attachments={attachments} inputRef={fileInput} />
         <textarea ref={textarea} aria-label={session?.provider === "grok" ? "Message Grok" : "Message Codex"} value={draft} onChange={e => setDraft(e.target.value)} onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void attachments.upload(images); } }} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (canSend) void send(); } }} placeholder={session?.can_send ? session.status === "active" ? "Message the agent..." : "Continue the conversation" : "Write a draft for this session..."} rows={1} className="block max-h-60 min-h-8 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-1 text-[14.5px] leading-6 outline-none placeholder:text-faint" />

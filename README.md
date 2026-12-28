@@ -159,9 +159,10 @@ These two screenshots render the real frontend with fictional local data.
 
 ### Keep a shell running
 
-Open **Terminals** in the session header. For a managed Codex agent, turn on **Keep Codex shells alive** before the turn
-finishes. Claudex keeps the thread and its MCP servers loaded while Codex reports a background terminal. Turning it off
-allows idle cleanup, which can stop those processes. The switch is saved per session and defaults to off.
+Turn on **Keep alive** above the chat composer before the worker finishes. Claudex retains the original Codex thread or
+live Grok ACP process and its MCP servers between turns. The switch is saved per session and defaults to off. Changing launch
+settings can require a new process. A stopped runtime cannot recover processes that already exited. Turning the switch off
+restores idle cleanup.
 
 For interactive work on WSL, Linux or macOS, install `tmux` in the gateway environment. Choose **New terminal** to start a
 local shell in the session workspace. **Detach** leaves it running. Use **Attach** to return or **End terminal** to stop it.

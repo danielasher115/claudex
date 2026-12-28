@@ -1,4 +1,4 @@
-"""Native background terminals and opt-in retention while a shell is running."""
+"""Native background terminals and opt-in session retention."""
 import asyncio
 import time
 
@@ -18,28 +18,26 @@ class BackgroundShells:
         if type(enabled) is not bool:
             raise ValueError("Choose whether to keep shells alive.")
         async with self.service.turn_locks[session_id]:
-            if self.service.grok.owns(session_id) or not self.service.protocol.agent(session_id):
-                raise ValueError("Only managed Codex agents support native terminal retention.")
+            if not self.service.protocol.agent(session_id):
+                raise ValueError("Keep alive requires a managed agent.")
             with self.service.db:
                 if enabled:
                     self.service.db.execute("INSERT OR IGNORE INTO keep_shells VALUES (?)", (session_id,))
                 else:
                     self.service.db.execute("DELETE FROM keep_shells WHERE session_id=?", (session_id,))
+            if not enabled and self.service.grok.owns(session_id):
+                await self.service.grok.release_idle(session_id)
             self.service.thread_lifecycle.wake.set()
             return {"keep": enabled}
 
-    async def should_retain(self, session_id):
-        if not self.keeps(session_id):
-            return False
-        async with asyncio.timeout(3):
-            page = await self.service.rpc.call("thread/backgroundTerminals/list", {"threadId": session_id, "limit": 1})
-        return bool(page.get("data"))
-
     async def get(self, session_id):
-        await self.service.session(session_id)
+        session = await self.service.session(session_id)
+        if self.service.grok.owns(session_id):
+            return {"status": "available", "items": [], "resident": self.service.grok.resident(session_id),
+                    "scope": "Grok keeps its native process between turns when Keep alive is enabled."}
         result = {'status': 'available', 'source': 'thread/backgroundTerminals/list',
                   'scope': 'Background terminals reported by the connected Codex runtime for this session.',
-                  'items': [], 'partial': False, 'checked_at': time.time()}
+                  'resident': session.get('status') in ('active', 'idle'), 'items': [], 'partial': False, 'checked_at': time.time()}
         items, cursors = {}, set()
         cursor = None
         try:

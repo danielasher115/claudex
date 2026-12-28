@@ -12,7 +12,7 @@ from test_smoke import Runtime, service
 from test_thread_lifecycle import owned
 
 
-def test_keep_only_retains_loaded_workers_while_a_shell_exists(tmp_path):
+def test_keep_retains_the_runtime_between_turns_even_when_no_shell_is_listed(tmp_path):
     async def check():
         gateway = service(tmp_path)
         owned(gateway)
@@ -34,12 +34,11 @@ def test_keep_only_retains_loaded_workers_while_a_shell_exists(tmp_path):
         assert not releases
         shells.clear()
         await gateway.thread_lifecycle.reconcile()
-        assert releases == ["a"]
-        gateway.thread_lifecycle.acquired("a")
-        shells.append({"processId": "next"})
+        assert not releases
+        gateway.rpc.sessions["a"] = "idle"
         await gateway.background_shells.set_keep("a", False)
         await gateway.thread_lifecycle.reconcile()
-        assert releases == ["a", "a"]
+        assert releases == ["a"]
         gateway.db.close()
 
     asyncio.run(check())
@@ -80,3 +79,63 @@ def test_terminal_survives_detach_and_cannot_be_attached_from_another_session_or
         finally:
             assert client.post(url, json={"action": "close", "id": name}).json() == {"closed": True}
         assert client.post(url, json={"action": "list"}).json() == {"terminals": []}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires Unix worker sandbox")
+def test_grok_reuses_the_same_runtime_until_keep_alive_is_disabled(tmp_path, monkeypatch):
+    from codex_sessions.grok import Grok
+    from codex_sessions.gateway import Gateway
+    from test_smoke import message
+
+    program = tmp_path / "worker.py"
+    program.write_text("""
+import json, sys, uuid
+counter = 0
+for line in sys.stdin:
+    frame = json.loads(line)
+    data = {}
+    if frame["method"] == "session/new":
+        data["sessionId"] = str(uuid.uuid4())
+    elif frame["method"] == "session/prompt":
+        counter += 1
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": str(counter)}}
+        print(json.dumps({"method": "session/update", "params": {"sessionId": frame["params"]["sessionId"], "update": update}}))
+        data["stopReason"] = "end_turn"
+    print(json.dumps({"id": frame["id"], "result": data}), flush=True)
+""")
+    monkeypatch.setattr(Grok, "executable", staticmethod(lambda: sys.executable))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    spawn = asyncio.create_subprocess_exec
+
+    async def subprocess(executable, *args, **options):
+        if args[-1:] == ("stdio",):
+            return await spawn(executable, str(program), *args, **options)
+        return await spawn(executable, *args, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", subprocess)
+
+    async def check():
+        gateway = Gateway(tmp_path / "home", tmp_path / "unused.sock", tmp_path / "data")
+        dispatch = gateway.protocol.dispatch
+        try:
+            run = await dispatch("agents.launch", {"provider": "grok", "cwd": str(tmp_path), "prompt": "Work", "inherit_context": False})
+            sid = run["thread_id"]
+            await gateway.background_shells.set_keep(sid, True)
+            first = gateway.grok.running[sid]
+            await asyncio.wait_for(first.task, 10)
+            assert first.process.returncode is None
+            queued = await gateway.send(sid, message("Next"))
+            await gateway.start_queued(queued)
+            second = gateway.grok.running[sid]
+            assert second.process.pid == first.process.pid
+            await asyncio.wait_for(second.task, 10)
+            assert (await dispatch("agents.result", {"thread_id": sid, "turn_id": second.id}))["report"] == "2"
+            await gateway.background_shells.set_keep(sid, False)
+            assert first.process.returncode is not None
+        finally:
+            await gateway.grok.close()
+            await gateway.changes.close()
+            await gateway.protocol.turns.close()
+            gateway.db.close()
+
+    asyncio.run(check())

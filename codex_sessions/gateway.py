@@ -613,7 +613,8 @@ class Gateway:
                 return
             if not session["can_send"] or session["status"] == "active":
                 return
-            if not is_grok(session_id):
+            retained = self.background_shells.keeps(session_id) and session["status"] == "idle"
+            if not is_grok(session_id) and not retained:
                 resume = await self.thread_lifecycle.resume_parameters(session_id, session["cwd"])
                 try:
                     await self.rpc.call("thread/resume", resume)

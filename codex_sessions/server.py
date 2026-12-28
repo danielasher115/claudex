@@ -207,9 +207,13 @@ def create_app(home, socket, data_dir, port=8766, *, codex_token_file=None):
                                                               section=request.query_params.get("section", "all")))
             if path.endswith("/background-shells"):
                 inventory = await service.background_shells.get(session_id)
-                return JSONResponse({**inventory, "interactive": bool(terminals.tmux),
+                try:
+                    panes = await terminals.tray(session_id)
+                except (OSError, TimeoutError, ValueError):
+                    panes = []
+                return JSONResponse({**inventory, "interactive": bool(terminals.tmux), "terminals": panes,
                                      "keep": service.background_shells.keeps(session_id),
-                                     "can_keep": bool(service.protocol.agent(session_id)) and not service.grok.owns(session_id)})
+                                     "can_keep": bool(service.protocol.agent(session_id))})
             if path.endswith("/history"):
                 return JSONResponse(await service.page(session_id, request.query_params.get("cursor")))
             if path.endswith("/sources"):

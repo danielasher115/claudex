@@ -97,3 +97,14 @@ test("inactive session tabs do not poll and resume with a fresh inventory", asyn
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(view.container.textContent).toBe("");
 });
+
+test("keep alive stays visible when the native shell list is empty and worktree terminals attach directly", async () => {
+  const attach = vi.fn();
+  respond({ status: "unavailable", items: [], can_keep: true, keep: true, resident: false,
+    terminals: [{ id: "pane-1-222", command: "node", cwd: "/repo/frontend", window: 1 }] });
+  render(<BackgroundShells sessionId="a" attach={attach} />);
+  expect((await screen.findByRole("switch", {name: "Keep alive"})).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByText("1 background shell"));
+  fireEvent.click(screen.getByRole("button", {name: "Attach"}));
+  expect(attach).toHaveBeenCalledWith("pane-1-222");
+});

@@ -29,9 +29,10 @@ class Terminals:
         digest = hashlib.sha256(f"{self.service.token}:{sid}".encode()).hexdigest()[:24]
         return [self.tmux, "-L", f"claudex-{digest}", "-f", os.devnull]
 
-    async def run(self, sid, *args, cwd=None):
+    async def run(self, sid, *args, cwd=None, workspace=None):
+        command = [self.tmux, "-L", workspace] if workspace else self.command(sid)
         proc = await asyncio.create_subprocess_exec(
-            *self.command(sid), *args, cwd=cwd, env=self.env, start_new_session=True,
+            *command, *args, cwd=cwd, env=self.env, start_new_session=True,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
@@ -56,6 +57,45 @@ class Terminals:
             if match:
                 result.append({"id": match[1], "command": match[2]})
         return result
+
+    def workspace(self, sid):
+        if not self.tmux or not self.service.background_shells.keeps(sid):
+            return None
+        row = self.service.db.execute("SELECT cwd FROM agents WHERE session_id=?", (sid,)).fetchone()
+        if not row or not row[0]:
+            return None
+        root = Path(row[0])
+        if not root.is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]+", root.name):
+            return None
+        if root.name == "default" or root.name.startswith("claudex-"):
+            return None
+        socket = Path("/tmp") / f"tmux-{os.getuid()}" / root.name
+        return root if socket.is_socket() and not socket.is_symlink() else None
+
+    async def workspace_panes(self, sid):
+        root = self.workspace(sid)
+        if root is None:
+            return []
+        lines = await self.run(sid, "list-panes", "-a", "-F",
+                               "#{pane_id} #{pane_pid} #{window_index} #{pane_current_command} #{pane_current_path}",
+                               workspace=root.name)
+        result = []
+        for line in lines.splitlines():
+            match = re.fullmatch(r"%(\d+) (\d+) (\d+) (\S+) (.+)", line)
+            if not match or not Path(match[5]).resolve().is_relative_to(root.resolve()):
+                continue
+            result.append({"id": f"pane-{match[1]}-{match[2]}", "command": match[4], "cwd": match[5],
+                           "osPid": int(match[2]), "window": int(match[3])})
+        return result
+
+    async def tray(self, sid):
+        if not self.tmux:
+            return []
+        panes = await self.workspace_panes(sid)
+        socket = Path("/tmp") / f"tmux-{os.getuid()}" / self.command(sid)[2]
+        if socket.is_socket():
+            panes.extend(await self.list(sid))
+        return panes
 
     async def manage(self, sid, body):
         session = await self.service.session(sid)
@@ -87,18 +127,27 @@ class Terminals:
 
     async def attach(self, socket):
         sid, name = socket.path_params["session_id"], socket.path_params["terminal_id"]
-        if not same_origin(socket) or not self.tmux or not re.fullmatch(r"[a-f0-9]{32}", name):
+        if not same_origin(socket) or not self.tmux:
             await socket.close()
             return
         try:
-            if not any(item["id"] == name for item in await self.list(sid)):
+            pane = re.fullmatch(r"pane-(\d+)-(\d+)", name)
+            if pane:
+                root = self.workspace(sid)
+                if not root or not any(item["id"] == name for item in await self.workspace_panes(sid)):
+                    await socket.close()
+                    return
+                command = [self.tmux, "-L", root.name, "attach-session", "-E", "-t", f"%{pane[1]}"]
+            elif re.fullmatch(r"[a-f0-9]{32}", name) and any(item["id"] == name for item in await self.list(sid)):
+                command = [*self.command(sid), "attach-session", "-E", "-t", f"={name}"]
+            else:
                 await socket.close()
                 return
         except (ValueError, OSError, TimeoutError):
             await socket.close()
             return
         await socket.accept()
-        await bridge_pty(socket, [*self.command(sid), "attach-session", "-E", "-t", f"={name}"], self.env)
+        await bridge_pty(socket, command, self.env)
 
 
 async def bridge_pty(socket, command, env):

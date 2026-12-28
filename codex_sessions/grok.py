@@ -286,6 +286,7 @@ class Grok:
         self.service, self.db, self.data_dir = service, service.db, data_dir
         self.running = {}
         self.acp_runs = {}
+        self.idle_clients = {}
         self.runtime_cache = {}
         self.runtime_pending = {}
         self.db.executescript("""
@@ -594,6 +595,17 @@ class Grok:
             return {"data": [{"turnId": row["turn_id"], "item": item} for row, item in zip(rows, items)], "nextCursor": cursor}
         raise RpcError("This operation is unavailable through the Grok CLI.", -32601)
 
+    def resident(self, session_id):
+        if session_id in self.running:
+            return True
+        saved = self.idle_clients.get(session_id)
+        return bool(saved and not saved[0].reader.done() and saved[0].process.returncode is None)
+
+    async def release_idle(self, session_id):
+        saved = self.idle_clients.pop(session_id, None)
+        if saved:
+            await saved[0].close()
+
     async def start(self, session_id, inputs, *, model=None, effort=None):
         if session_id in self.running:
             raise RpcError("This Grok session already has an active turn.", -32602)
@@ -669,8 +681,16 @@ class Grok:
                     report, session_plugins=session_plugins, mcp_denied=mcp_denied))
             except ValueError:
                 pass
-        # Keep the native headless tool filter on read-only turns.
-        if sandbox != "read-only":
+        launch_key = (executable, args, model_args, relay, directories)
+        saved = self.idle_clients.pop(session_id, None)
+        if saved:
+            client, previous_key = saved
+            if (previous_key == launch_key and client.session_id == native_id and not client.reader.done()
+                    and client.process.returncode is None and self.service.background_shells.keeps(session_id)):
+                acp = client
+            else:
+                await client.close()
+        if not acp and sandbox != "read-only":
             try:
                 acp = await GrokAcp.open(executable, args, agent["cwd"], env,
                                          native_id if row["initialized"] else None, model_args, mode,
@@ -689,6 +709,7 @@ class Grok:
                 events.inventory = merge_runtime({**previous, **events.inventory}, snapshot)
             self.db.execute("UPDATE grok_sessions SET native_id=? WHERE id=?", (native_id, session_id))
             self.acp_runs[session_id] = acp
+            acp.launch_key = launch_key
             acp.begin(prompt_blocks(inputs))
         else:
             with tempfile.NamedTemporaryFile(mode="w", prefix="grok-prompt-", dir=self.data_dir, encoding="utf-8", delete=False) as stream:
@@ -827,10 +848,14 @@ class Grok:
                 await asyncio.gather(read, return_exceptions=True)
             if path:
                 path.unlink(missing_ok=True)
+            status = "interrupted" if stopped.is_set() else "failed" if error else "completed"
             if acp:
                 self.acp_runs.pop(session_id, None)
-                await acp.close()
-            status = "interrupted" if stopped.is_set() else "failed" if error else "completed"
+                if (status == "completed" and self.service.background_shells.keeps(session_id)
+                        and not acp.reader.done() and acp.process.returncode is None):
+                    self.idle_clients[session_id] = (acp, acp.launch_key)
+                else:
+                    await acp.close()
             events.finish(status)
             await self.capture_media(events, cwd, turn_id)
             now = time.time()
@@ -872,3 +897,4 @@ class Grok:
             turn.stopped.set()
         await asyncio.gather(*(self.terminate(turn.process) for turn in running))
         await asyncio.gather(*(turn.task for turn in running))
+        await asyncio.gather(*(self.release_idle(sid) for sid in list(self.idle_clients)))
