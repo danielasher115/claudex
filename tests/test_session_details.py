@@ -449,3 +449,55 @@ def test_native_session_does_not_claim_caller_inheritance_was_disabled(tmp_path)
     service = instance(tmp_path).state.service
     recorded, _, _ = service.details.recorded('a', service.history.sessions()[0], None, {})
     assert recorded['inheritance'].get('enabled') is None
+
+
+def test_thread_mcp_inventory_preserves_connection_evidence_and_limits_cache_to_thread(tmp_path):
+    service = instance(tmp_path).state.service
+    calls = []
+
+    async def call(method, params):
+        assert method == "mcpServerStatus/list"
+        assert params["detail"] == "toolsAndAuthOnly"
+        if params.get("serverName"):
+            assert params["serverName"] == "unavailable"
+            return {"data": [{"name": "unavailable", "environmentId": "different", "runtimeStatus": "connected"}]}
+        calls.append(params["threadId"])
+        return {"data": [
+            {"name": "playwright", "runtimeStatus": "connected", "authStatus": "unsupported"},
+            {"name": "cached", "runtimeStatus": "notStarted", "tools": {"search": {"name": "search"}}},
+            {"name": "protected", "runtimeStatus": "authenticationRequired", "toolsError": "secret-response"},
+            {"name": "unavailable", "runtimeStatus": "connected", "toolsError": "secret-response"},
+            {"name": "no_status", "runtimeStatus": None, "authStatus": "oAuth"},
+        ]}
+
+    async def check():
+        service.rpc.call = call
+        section = await service.details.inventory("mcp", "/project", "a")
+        assert [item["connection"] for item in section["items"]] == [
+            "connected", "configured", "authenticationRequired", "toolsUnavailable", "configured",
+        ]
+        assert "secret-response" not in json.dumps(section)
+        await service.details.inventory("mcp", "/project", "b")
+        service.details.observe({"method": "mcpServer/startupStatus/updated", "params": {"threadId": "a"}})
+        for sid in ("a", "b"):
+            await service.details.inventory("mcp", "/project", sid)
+        assert calls == ["a", "b", "a"]
+
+    asyncio.run(check())
+
+def test_connected_server_with_catalog_failure_gets_a_thread_scoped_recheck(tmp_path):
+    service = instance(tmp_path).state.service
+    calls = []
+
+    async def call(method, params):
+        calls.append(params)
+        row = {"name": "browser", "environmentId": "wsl", "runtimeStatus": "connected"}
+        if params.get("serverName") == "browser":
+            return {"data": [{**row, "tools": {"navigate": {"name": "navigate"}}}]}
+        return {"data": [{**row, "toolsError": "internal discovery error"}]}
+
+    service.rpc.call = call
+    section = asyncio.run(service.details.inventory("mcp", "/project", "a"))
+    assert calls[1] == {**calls[0], "serverName": "browser", "environmentId": "wsl"}
+    assert section["items"][0]["connection"] == "connected"
+    assert section["items"][0]["tools"] == [{"name": "navigate"}]

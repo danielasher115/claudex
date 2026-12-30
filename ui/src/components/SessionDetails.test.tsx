@@ -147,3 +147,23 @@ test.each([
   render(<SessionDetails session={session} close={vi.fn()} />);
   expect(await screen.findByText(message, { exact: false })).toBeTruthy();
 });
+
+test("MCP counts only confirmed connections for the selected thread", async () => {
+  const items = [
+    { name: "playwright", connection: "connected", tools: [] },
+    { name: "ado", connection: "configured", auth_status: "unsupported", tools: [{ name: "search" }] },
+    { name: "aria", connection: "authenticationRequired" },
+    { name: "other", connection: "failed" },
+    { name: "disabled", enabled: false, runtime_status: "connected" },
+    { name: "issues", connection: "toolsUnavailable" },
+  ];
+  const current = { ...details.current, mcp: { ...details.current.mcp, items } };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...details, current })));
+  render(<SessionDetails session={session} close={vi.fn()} />);
+  await screen.findAllByText("Reasoning effort");
+  fireEvent.click(screen.getByRole("tab", { name: "Integrations" }));
+  expect(await screen.findByText("1/6")).toBeTruthy();
+  for (const state of ["Connected", "Configured", "Sign in required", "Failed", "Disabled", "Tool discovery failed"]) {
+    expect(screen.getByText(state)).toBeTruthy();
+  }
+});

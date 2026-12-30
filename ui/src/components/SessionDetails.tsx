@@ -57,13 +57,65 @@ function Documents({ title, files, query = "" }: { title: string; files: Context
   </Group>;
 }
 
+const mcpStates = {
+  connected: ["Connected", "text-emerald-700 dark:text-emerald-400"],
+  configured: ["Configured", "text-muted"],
+  observed: ["Previously available", "text-muted"],
+  starting: ["Starting", "text-sky-700 dark:text-sky-400"],
+  authenticationRequired: ["Sign in required", "text-amber-700 dark:text-amber-400"],
+  failed: ["Failed", "text-removed-ink"],
+  toolsUnavailable: ["Tool discovery failed", "text-removed-ink"],
+  cancelled: ["Cancelled", "text-faint"],
+  disabled: ["Disabled", "text-faint"],
+};
+
+function mcpState(server: Values, section: Section): keyof typeof mcpStates {
+  if (server.enabled === false) return "disabled";
+  if (section.partial) return "configured";
+  const state = String(server.connection ?? server.runtime_status);
+  if (state === "ready") return "connected";
+  return Object.hasOwn(mcpStates, state) ? state as keyof typeof mcpStates : "configured";
+}
+
+function McpServer({ server, section }: { server: Values; section: Section }) {
+  const state = mcpState(server, section);
+  const [label, color] = mcpStates[state];
+  const tools = Array.isArray(server.tools) ? server.tools as Values[] : [];
+  const fields = Object.fromEntries(Object.entries(server).filter(([key, value]) =>
+    !["name", "tools", "connection", "tools_error", "runtime_status"].includes(key) && present(value)));
+  const catalog = state === "connected" ? "Tools" : state === "observed" ? "Observed tools" : "Catalog tools";
+  return <details className="details-entry">
+    <summary>
+      <ChevronRight className="details-chevron" />
+      <span className="min-w-0 flex-1 truncate">{text(server.name)}</span>
+      {tools.length > 0 && <span className="text-[11px] font-normal tabular-nums text-faint">{tools.length} tools</span>}
+      <span className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${color}`}>
+        <i className={`size-1.5 rounded-full bg-current ${state === "starting" ? "animate-pulse" : ""}`} />{label}
+      </span>
+    </summary>
+    <div className="details-entry-body">
+      <Fields values={fields} />
+      {state === "configured" && <p className="mb-2 text-xs text-faint">The agent has no confirmed connection to this server.</p>}
+      {state === "authenticationRequired" && <p className="mb-2 text-xs text-faint">Sign in to this server in the agent's runtime and refresh.</p>}
+      <h4 className="mb-2 mt-4 text-xs font-medium">{tools.length || state === "connected" ? `${catalog} (${tools.length})` : "Tool inventory unavailable"}</h4>
+      {tools.map((tool, index) => <div key={index} className="border-t border-line py-2">
+        <p className="break-all font-mono text-[11px]">{text(tool.name)}</p>
+        {present(tool.description) && <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-faint">{text(tool.description)}</p>}
+      </div>)}
+    </div>
+  </details>;
+}
+
 function AgentSummary({ session, recorded, current, navigate }: { session: Session; recorded: SessionDetailsData["recorded"]; current?: SessionDetailsData["current"]; navigate: (tab: string) => void }) {
-  const connections = current?.mcp.status === "available" ? current.mcp.items?.length ?? 0 : null;
+  const mcp = current?.mcp;
+  const servers = mcp?.items ?? [];
+  const connections = mcp?.status === "available" && !mcp.partial && mcp.scope === "current_thread_runtime"
+    ? servers.filter(server => mcpState(server, mcp) === "connected").length : null;
   const metrics = [
     { title: instructionTitle(recorded), value: recorded.instructions.length, icon: FileText, tab: "Context" },
     { title: "Memories", value: recorded.memories.length, icon: Brain, tab: "Context" },
     { title: "Inherited skills", value: recorded.skills.length, icon: Sparkles, tab: "Context" },
-    { title: "Connections", value: connections ?? "Explore", icon: Plug, tab: "Integrations" },
+    { title: connections === null ? "MCP servers" : "MCP connected", value: connections === null ? "Explore" : `${connections}/${servers.length}`, icon: Plug, tab: "Integrations" },
   ];
   const effort = recorded.settings.effort;
   return <section className="agent-context-summary" aria-label="Agent summary">
@@ -188,10 +240,12 @@ export function SessionDetails({ session, close }: { session: Session; close: ()
       </>}
       {Object.values(sectionErrors).some(Boolean) && <button className="details-retry" onClick={refreshVisible}>Retry unavailable sections</button>}
       {tab === "Integrations" && current && <>
-        <p className="mb-4 text-xs leading-relaxed text-faint">Available connections and extensions now. Availability does not mean a tool or skill was used in this session.</p>
+        <p className="mb-4 text-xs leading-relaxed text-faint">Refresh to check this agent’s current connections. Configured servers can list cached tools before connecting.</p>
         <label className="mb-5 flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2"><Search className="size-3.5 text-faint" /><input type="search" aria-label="Filter integrations" placeholder="Filter names, tools, descriptions..." className="min-w-0 flex-1 bg-transparent text-xs outline-none" value={filter} onChange={event => setFilter(event.target.value)} /></label>
         <p className="mb-3 text-[11px] text-faint">{scopeName(current.mcp.scope)}</p>
-        <Inventory section={current.mcp} title="MCP servers" empty="MCP servers" filter={filter}>{(server, index) => <details className="details-entry" key={index}><summary><ChevronRight className="details-chevron" /><span className="min-w-0 flex-1 truncate">{text(server.name)}</span><span className="text-[10px] font-normal text-faint">{server.enabled === false ? "Disabled" : current.mcp.partial ? "Configured" : text(server.runtime_status || server.auth_status || "")}</span></summary><div className="details-entry-body"><Fields values={Object.fromEntries(Object.entries(server).filter(([key]) => !["name", "tools"].includes(key)))} /><h4 className="mb-2 mt-4 text-xs font-medium">{current.mcp.partial ? "Tool inventory unavailable" : `Tools (${Array.isArray(server.tools) ? server.tools.length : 0})`}</h4>{Array.isArray(server.tools) && server.tools.map((tool: Values, toolIndex) => <div key={toolIndex} className="border-t border-line py-2"><p className="break-all font-mono text-[11px]">{text(tool.name)}</p>{present(tool.description) && <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-faint">{text(tool.description)}</p>}</div>)}</div></details>}</Inventory>
+        <Inventory section={current.mcp} title="MCP servers" empty="MCP servers" filter={filter}>
+          {(server, index) => <McpServer key={String(server.name) + index} server={server} section={current.mcp} />}
+        </Inventory>
         <Inventory section={current.plugins} title="Plugins" empty="plugins" filter={filter}>{(plugin, index) => <details className="details-entry" key={index}><summary><ChevronRight className="details-chevron" /><span className="min-w-0 flex-1 truncate">{text(plugin.name || plugin.id)}</span><span className="text-[10px] font-normal text-faint">{plugin.enabled === false ? "Disabled" : plugin.enabled === true ? "Enabled" : ""}</span></summary><div className="details-entry-body"><Fields values={plugin} /></div></details>}</Inventory>
         <Inventory section={current.apps} title="Apps" empty="apps" filter={filter}>{(app, index) => <details className="details-entry" key={index}><summary><ChevronRight className="details-chevron" /><span className="min-w-0 flex-1 truncate">{text(app.name || app.id)}</span><span className="text-[10px] font-normal text-faint">{app.enabled === false ? "Disabled" : app.accessible === false ? "Unavailable" : ""}</span></summary><div className="details-entry-body"><Fields values={app} /></div></details>}</Inventory>
       </>}

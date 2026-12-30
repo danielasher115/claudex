@@ -68,14 +68,41 @@ def _runtime_row(item):
     return row
 
 
+def codex_mcp_row(server):
+    state = server.get('runtimeStatus')
+    discovery_failed = bool(server.get('toolsError'))
+    if state in ('connected', 'ready'):
+        connection = 'toolsUnavailable' if discovery_failed else 'connected'
+    elif state in ('disabled', 'starting', 'failed', 'authenticationRequired', 'cancelled'):
+        connection = state
+    elif discovery_failed:
+        connection = 'authenticationRequired' if server.get('authStatus') == 'notLoggedIn' else 'failed'
+    else:
+        connection = 'configured'
+    return {
+        'name': clean(server.get('name')), 'connection': connection, 'runtime_status': clean(state),
+        'auth_status': clean(server.get('authStatus')), 'plugin_id': clean(server.get('pluginId')),
+        'environment_id': clean(server.get('environmentId')), 'http_origin': repository_url(server.get('httpOrigin')),
+        'tools_error': discovery_failed,
+        **({'resource_count': len(server['resources'])} if server.get('resources') else {}),
+        **({'resource_template_count': len(server['resourceTemplates'])} if server.get('resourceTemplates') else {}),
+        'tools': [{**pick(tool, {'title', 'description'}), 'name': clean(tool.get('name', key))}
+                  for key, tool in (server.get('tools') or {}).items() if isinstance(tool, dict)],
+    }
+
+
 def _mcp_row(server):
     row = _runtime_row(server) or {'name': 'MCP server'}
     tools = server.get('tools') if isinstance(server, dict) else []
     row['tools'] = [{'name': clean(tool)} for tool in tools or [] if isinstance(tool, str)]
     if isinstance(server, dict) and isinstance(server.get('status'), str):
         row['runtime_status'] = clean(server['status'])
-    if isinstance(server, dict) and isinstance(server.get('enabled'), bool):
-        row['enabled'] = server['enabled']
+    if row.get('enabled') is False or row.get('runtime_status') == 'denied':
+        row['connection'] = 'disabled'
+    elif row.get('runtime_status') in ('connected', 'used', 'ready'):
+        row['connection'] = 'observed'
+    else:
+        row['connection'] = 'configured'
     return row
 
 
@@ -112,20 +139,50 @@ class SessionDetails:
         self.recorded_cache = OrderedDict()
 
     def observe(self, message):
-        if message.get('method') == 'thread/tokenUsage/updated':
+        method = message.get('method')
+        if method in ('thread/started', 'thread/closed', 'mcpServer/startupStatus/updated'):
+            params = message.get('params') or {}
+            thread_id = params.get('threadId') or (params.get('thread') or {}).get('id')
+            if thread_id:
+                for key in list(self.cache):
+                    if key[0] == 'mcp' and key[2] == thread_id:
+                        self.cache.pop(key, None)
+        if method == 'thread/tokenUsage/updated':
             params = message.get('params') or {}
             if params.get('threadId') and isinstance(params.get('tokenUsage'), dict):
                 self.token_usage[params['threadId']] = params['tokenUsage']
 
     async def request(self, method, params):
-        return await asyncio.wait_for(self.service.rpc.call(method, params), timeout=12 if method == 'app/list' else 6)
+        timeout = {'mcpServerStatus/list': 25, 'app/list': 12}.get(method, 6)
+        return await asyncio.wait_for(self.service.rpc.call(method, params), timeout=timeout)
+
+    async def mcp_rows(self, params, servers):
+        async def resolve(server):
+            row = codex_mcp_row(server)
+            if row['connection'] != 'toolsUnavailable' or not row['name']:
+                return row
+            target = {**params, 'serverName': server['name']}
+            if server.get('environmentId') is not None:
+                target['environmentId'] = server['environmentId']
+            try:
+                result = await asyncio.wait_for(self.service.rpc.call(INVENTORIES['mcp'], target), timeout=4)
+                for candidate in result.get('data', []):
+                    if (candidate.get('name') == server['name']
+                            and candidate.get('environmentId') == server.get('environmentId')):
+                        return codex_mcp_row(candidate)
+            except (RpcError, OSError, TimeoutError, ValueError, TypeError):
+                pass
+            return row
+
+        return await asyncio.gather(*(resolve(server) for server in servers))
 
     async def inventory(self, name, cwd, session_id, *, refresh=False):
         key = (name, cwd, session_id if name in ('mcp', 'apps') else None)
         if refresh:
             self.cache.pop(key, None)
         cached = self.cache.get(key)
-        if cached and time.monotonic() - cached[0] < 45:
+        ttl = 10 if name == 'mcp' else 45
+        if cached and time.monotonic() - cached[0] < ttl:
             return cached[1]
         if key in self.pending:
             return await asyncio.shield(self.pending[key])
@@ -135,7 +192,7 @@ class SessionDetails:
                 params = {
                     'config': {'cwd': cwd, 'includeLayers': True},
                     'skills': {'cwds': [cwd], 'forceReload': False},
-                    'mcp': {'threadId': session_id, 'limit': 100},
+                    'mcp': {'threadId': session_id, 'limit': 100, **({} if refresh else {'detail': 'toolsAndAuthOnly'})},
                     'plugins': {'cwds': [cwd], 'forceRefetch': False},
                     'apps': {'threadId': session_id, 'limit': 100, 'forceRefetch': False},
                 }[name]
@@ -164,13 +221,7 @@ class SessionDetails:
                                         for entry in data for skill in entry.get('skills', [])]
                     section['errors'] = [pick(error, {'path', 'message'}) for entry in data for error in entry.get('errors', [])]
                 elif name == 'mcp':
-                    section['items'] = [{**pick(server, {'name'}), 'auth_status': server.get('authStatus'),
-                        'runtime_status': clean(server.get('runtimeStatus')), 'plugin_id': server.get('pluginId'),
-                        'http_origin': repository_url(server.get('httpOrigin')), 'tools_error': bool(server.get('toolsError')),
-                        'tools': [{**pick(tool, {'name', 'title', 'description'}), 'name': tool.get('name', key)}
-                                  for key, tool in (server.get('tools') or {}).items()],
-                        'resource_count': len(server.get('resources') or []),
-                        'resource_template_count': len(server.get('resourceTemplates') or [])} for server in data]
+                    section['items'] = await self.mcp_rows(params, data)
                 elif name == 'plugins':
                     section['items'] = [{**pick(plugin, {'id', 'name', 'enabled', 'installed', 'version', 'availability'}),
                                          'local_version': plugin.get('localVersion'), 'marketplace': clean(market.get('name'))}
@@ -185,6 +236,8 @@ class SessionDetails:
                     section['catalog_count'] = len(data)
             except (RpcError, OSError, TimeoutError, ValueError, TypeError, KeyError):
                 section.update(status='unavailable', message='This inventory is unavailable from the connected Codex runtime.', items=[])
+            if len(self.cache) >= 128 and key not in self.cache:
+                self.cache.pop(next(iter(self.cache)))
             self.cache[key] = (time.monotonic(), section)
             return section
         task = self.pending[key] = asyncio.create_task(load())
@@ -234,7 +287,9 @@ class SessionDetails:
             current['mcp'] = {'status': 'available', 'partial': True, 'source': 'config/read configured MCP names',
                 'scope': 'current_workspace_runtime',
                 'message': 'Configured servers only. Connection status and tools could not be read from the runtime.',
-                'items': [{**server, 'runtime_status': 'unknown', 'tools': []} for server in current['config']['mcp_servers']]}
+                'items': [{**server, 'runtime_status': 'unknown', 'tools': [],
+                           'connection': 'configured' if server['enabled'] else 'disabled'}
+                          for server in current['config']['mcp_servers']]}
         children = service.protocol.children(session_id)
         if agent or children:
             recorded = {**recorded, 'delegation': {**recorded.get('delegation', {}),
@@ -275,7 +330,8 @@ class SessionDetails:
             current['plugins'] = {'status': 'available', 'source': 'Grok CLI inspect',
                                  'items': [row for item in native['plugins'] if (row := _runtime_row(item))]}
         if 'mcp' in SECTIONS[section] and 'mcp_servers' in native:
-            current['mcp'] = {'status': 'available', 'source': 'Grok CLI inspect',
+            current['mcp'] = {'status': 'available', 'source': 'Grok CLI inspect', 'scope': 'current_workspace_runtime',
+                              'message': 'Grok reports configuration and past tool activity. Live connection status is unavailable.',
                               'items': [_mcp_row(server) for server in native['mcp_servers'] if isinstance(server, (str, dict))]}
         if 'apps' in SECTIONS[section] and 'agents' in native:
             current['apps'] = {'status': 'available', 'source': 'Grok CLI agents',

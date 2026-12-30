@@ -124,7 +124,7 @@ class Rpc:
             if ws is None:
                 raise RpcError("Codex disconnected; delivery may be unknown")
             await ws.send(json.dumps({"id": request_id, "method": method, "params": params}))
-            return await asyncio.wait_for(future, 15)
+            return await asyncio.wait_for(future, 25 if method == 'mcpServerStatus/list' else 15)
         except ConnectionClosed as exc:
             raise RpcError("Codex disconnected; delivery may be unknown") from exc
         finally:
